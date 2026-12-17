@@ -5,7 +5,11 @@
   "local_api_dir": null,
   "max_local_mb": 500,
   "max_queue_mb": 2048,
-  "converter_image": "kindle-calibre:1",
+  "workers": 1,
+  "nice": 12,
+  "tool_dir": "/opt/kindlebot/bin",
+  "conversion_timeout_sec": 1200,
+  "converter_image": null,
   "converter_memory": "768m",
   "devices": {
     "pw12": {

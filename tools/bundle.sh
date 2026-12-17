@@ -1,0 +1,36 @@
+#!/bin/sh
+# Run from the project root on Linux x86_64 with Go, rustup, curl and unzip.
+set -eu
+export CGO_ENABLED=0
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+pkg="$work/KindleDeliveryBot"
+bin="$pkg/bin"
+mkdir -p "$bin" dist
+go build -trimpath -ldflags="-s -w" -o "$work/check" .
+GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o "$bin/kindlebot" .
+go run ./tools/buildcomic linux/arm64 "$bin"
+curl --fail -LsS --retry 3 https://github.com/rupor-github/fb2cng/releases/download/v2.1.2/fbc-linux-arm64.zip -o "$work/fbc.zip"
+echo "c777aa12b9592ea319d78b5ca6e979d9fad741169d088aa31dcacb3377189b8b  $work/fbc.zip" | sha256sum -c -
+unzip -p "$work/fbc.zip" fbc > "$bin/fbc"
+rustup target add aarch64-unknown-linux-musl
+CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld CARGO_PROFILE_RELEASE_LTO=false \
+ cargo install boko --locked --version 0.6.0 --target aarch64-unknown-linux-musl --root "$work/boko"
+cp "$work/boko/bin/boko" "$bin/"
+cp "$HOME"/.cargo/registry/src/*/boko-0.6.0/LICENSE "$bin/LICENSE-GPL-3.0"
+chmod 755 "$bin/kindlebot" "$bin/go-comic-converter" "$bin/boko" "$bin/fbc"
+cp -R openwrt converter README.md THIRD_PARTY.md config.example.json "$pkg/"
+for prog in kindlebot fbc boko go-comic-converter; do
+    readelf -h "$bin/$prog" | grep AArch64
+    if readelf -l "$bin/$prog" | grep INTERP; then echo "Dynamic interpreter: $prog"; exit 1; fi
+done
+# Exercise the exact ARM64 binaries without a network or real credentials.
+mkdir "$work/emulated"
+for prog in fbc boko go-comic-converter; do
+    printf '#!/bin/sh\nexec qemu-aarch64-static "%s" "$@"\n' "$bin/$prog" > "$work/emulated/$prog"
+    chmod +x "$work/emulated/$prog"
+done
+jq --arg root "$work" '.telegram_token="1:dummy" | .allowed_users=[1] | .data_dir=$root | .tool_dir=($root+"/emulated") | .devices={} | .smtp.password="dummy"' config.example.json > "$work/test.json"
+qemu-aarch64-static "$bin/kindlebot" -config "$work/test.json" test-converter
+tar -C "$work" -czf dist/KindleDeliveryBot-linux-arm64.tar.gz KindleDeliveryBot
+(cd dist && sha256sum KindleDeliveryBot-linux-arm64.tar.gz > SHA256SUMS)

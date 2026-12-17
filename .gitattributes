@@ -1,4 +1,4 @@
 * text=auto eol=lf
-*.py text eol=lf
+*.go text eol=lf
 *.sh text eol=lf
 openwrt/* text eol=lf

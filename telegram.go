@@ -1,0 +1,144 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+type Telegram struct {
+	base, files, cache string
+	client             *http.Client
+}
+
+func telegram(c Config) *Telegram {
+	server := "https://api.telegram.org"
+	if c.Local != "" {
+		server = "http://127.0.0.1:8081"
+	}
+	return &Telegram{server + "/bot" + c.Token + "/", server + "/file/bot" + c.Token + "/", c.Local, &http.Client{Timeout: 10 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+}
+
+type User struct {
+	ID   int64
+	Type string
+}
+type Doc struct {
+	ID   string `json:"file_id"`
+	Name string `json:"file_name"`
+	Size int64  `json:"file_size"`
+	Path string `json:"file_path"`
+}
+type Message struct {
+	From, Chat User
+	Text       string
+	Document   *Doc
+}
+type Update struct {
+	ID       int64 `json:"update_id"`
+	Message  Message
+	Callback *struct {
+		ID, Data string
+		From     User
+		Message  Message
+	} `json:"callback_query"`
+}
+type Button struct {
+	Label string `json:"text"`
+	Data  string `json:"callback_data"`
+}
+type Rows [][]Button
+type Params map[string]any
+
+func (t *Telegram) call(ctx context.Context, method string, params Params, out any) error {
+	timeout := 50 * time.Second
+	if method == "getFile" && t.cache != "" {
+		timeout = 10 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	body, _ := json.Marshal(params)
+	req, e := http.NewRequestWithContext(ctx, "POST", t.base+method, bytes.NewReader(body))
+	if e != nil {
+		return errors.New("неверный адрес Telegram")
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, e := t.client.Do(req)
+	if e != nil {
+		return fmt.Errorf("Telegram %s недоступен", method)
+	}
+	defer resp.Body.Close()
+	var reply struct {
+		OK     bool
+		Result json.RawMessage
+	}
+	if e = json.NewDecoder(io.LimitReader(resp.Body, 8*mib)).Decode(&reply); e != nil || !reply.OK {
+		return fmt.Errorf("Telegram %s HTTP %d", method, resp.StatusCode)
+	}
+	if out != nil {
+		return json.Unmarshal(reply.Result, out)
+	}
+	return nil
+}
+func (t *Telegram) send(ctx context.Context, uid int64, text string, rows Rows) error {
+	p := Params{"chat_id": uid, "text": text}
+	if len(rows) > 0 {
+		p["reply_markup"] = Params{"inline_keyboard": rows}
+	}
+	return t.call(ctx, "sendMessage", p, nil)
+}
+func (t *Telegram) download(ctx context.Context, d Doc, w io.Writer) error {
+	var info Doc
+	if e := t.call(ctx, "getFile", Params{"file_id": d.ID}, &info); e != nil {
+		return e
+	}
+	if info.Size != 0 && info.Size != d.Size {
+		return errors.New("размер файла изменился")
+	}
+	if t.cache != "" {
+		const prefix = "/var/lib/telegram-bot-api/"
+		if !strings.HasPrefix(info.Path, prefix) {
+			return errors.New("проверьте каталог локального API")
+		}
+		return copyLocal(t.cache, strings.TrimPrefix(info.Path, prefix), w)
+	}
+	req, e := http.NewRequestWithContext(ctx, "GET", t.files+info.Path, nil)
+	if e != nil {
+		return errors.New("ошибка пути Telegram")
+	}
+	resp, e := t.client.Do(req)
+	if e != nil {
+		return errors.New("нет соединения при загрузке")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return fmt.Errorf("загрузка HTTP %d", resp.StatusCode)
+	}
+	if _, e = io.Copy(w, resp.Body); e != nil {
+		return errors.New("загрузка прервалась, повторите отправку")
+	}
+	return nil
+}
+func copyLocal(dir, name string, w io.Writer) error {
+	if !filepath.IsLocal(name) {
+		return errors.New("неверный путь")
+	}
+	f, e := os.OpenInRoot(dir, name)
+	if e != nil {
+		return errors.New("файл недоступен")
+	}
+	defer f.Close()
+	if st, e := f.Stat(); e != nil || !st.Mode().IsRegular() {
+		return errors.New("ожидался обычный файл")
+	}
+	_, e = io.Copy(w, f)
+	return e
+}

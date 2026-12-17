@@ -5,8 +5,9 @@ USE_PROCD=1
 
 start_service() {
     procd_open_instance
-    procd_set_param command /usr/bin/python3 -B -m kindlebot --config /etc/kindlebot/config.json
-    procd_set_param env PYTHONPATH=/opt/kindlebot PYTHONUNBUFFERED=1 PYTHONUTF8=1
+    procd_set_param command /opt/kindlebot/bin/kindlebot -config /etc/kindlebot/config.json run
+    procd_set_param env GOMEMLIMIT=192MiB GOMAXPROCS=2
+    procd_set_param term_timeout 20
     procd_set_param file /etc/kindlebot/config.json
     procd_set_param stdout 1
     procd_set_param stderr 1

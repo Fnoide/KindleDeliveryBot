@@ -1,5 +1,10 @@
 __pycache__/
 *.pyc
+/dist/
+/bin/
+/kindlebot.exe
+/kindlebot
+*.test
 config.json
 *.sqlite*
 data/
