@@ -4,7 +4,27 @@ Telegram-бот для Kindle Paperwhite 12 с джейлбрейком и NanoP
 
 [Сборки ARM64](https://github.com/Fnoide/KindleDeliveryBot/actions/workflows/arm64.yml) · [Релизы](https://github.com/Fnoide/KindleDeliveryBot/releases) · [Шаблон настроек](config.example.json) · [Конвертеры и лицензии](THIRD_PARTY.md)
 
-## Быстрая установка по SSH
+## Установка одной командой на NanoPi
+
+Подключитесь по SSH к NanoPi с OpenWrt 25.12 ARM64 под `root`. Вставьте **в терминал NanoPi** следующую строку. Нужен доступ к GitHub и репозиториям apk, а также свободное место в `/tmp` для архива и распаковки и в `/opt` для программ.
+
+```sh
+(set +x; set -e; apk update; apk add ca-bundle curl jq; printf 'GitHub token: '; read -rs k; echo; s=$(printf 'Authorization: Bearer %s\n' "$k" | curl -qfsS -H @- -H 'Accept: application/vnd.github.raw+json' https://api.github.com/repos/Fnoide/KindleDeliveryBot/contents/openwrt/latest.sh); printf '%s\n' "$k" | sh -c "$s")
+```
+
+Для закрытого репозитория создайте [fine-grained token GitHub](https://github.com/settings/personal-access-tokens/new) со сроком действия на ваш выбор. В **Repository access → Only select repositories** выберите только **Fnoide/KindleDeliveryBot**. В **Repository permissions** задайте **Contents → Read-only**. Введите токен при приглашении `GitHub token:`. Символы скрыты. Не вставляйте секрет прямо в команду. Токен GitHub используется только при скачивании и не сохраняется на роутере. Токен Telegram вводится отдельно в LuCI.
+
+Команда получает загрузчик из основной ветки и скачивает **последний стабильный релиз** через [GitHub Releases](https://github.com/Fnoide/KindleDeliveryBot/releases/latest). Для архива и SHA256SUMS берутся идентификаторы из одного релиза. Установщик сверяет SHA-256 перед распаковкой, ставит зависимости, службу и страницу LuCI, затем удаляет временные файлы. При отсутствии веб-интерфейса устанавливается `luci-ssl`. Перезапуск rpcd может потребовать повторного входа в LuCI. При первой установке настройте бота через **Services → KindleDeliveryBot** (русский интерфейс — **Службы → KindleDeliveryBot**).
+
+Для последующих обновлений по SSH достаточно команды
+
+```sh
+kindlebot-update
+```
+
+Введите действующий токен GitHub при запросе. Обновление сохраняет конфигурацию, ключи и базу данных. Работающая служба будет перезапущена. Перед обновлением сделайте резервную копию данных и дождитесь завершения активных отправок. Обычный коммит в `main` не меняет стабильный релиз. Для выпуска новой версии поддерживается тег `v*`.
+
+## Установка по SSH из локального архива
 
 Скачайте архив **KindleDeliveryBot-linux-arm64.tar.gz** из [последней успешной сборки](https://github.com/Fnoide/KindleDeliveryBot/actions/workflows/arm64.yml) после входа в GitHub. В разделе **Artifacts** откройте ZIP и извлеките архив `.tar.gz` и `SHA256SUMS`. Сверьте SHA-256 перед установкой. Исходники из **Code → Download ZIP** не содержат собранные программы.
 
@@ -32,7 +52,7 @@ ssh -T root@192.168.1.1 'set -eu; cd "$(mktemp -d)"; tar -xzf -; sh KindleDelive
 
 ## Настройка в LuCI
 
-Откройте веб-интерфейс роутера по HTTPS и перейдите в **Службы → KindleDeliveryBot** (`/cgi-bin/luci/admin/services/kindlebot`). Если в сборке нет веб-интерфейса, сначала установите его по SSH командой `apk update && apk add luci-ssl`. После обновления страницы при необходимости войдите заново.
+Откройте веб-интерфейс роутера по HTTPS и перейдите в **Services → KindleDeliveryBot** (в русском переводе **Службы → KindleDeliveryBot**). Прямой путь — `/cgi-bin/luci/admin/services/kindlebot`. В разделе **System → Startup** отображается системная служба `kindlebot`, которая управляет запуском процесса. Настройки находятся в **Services**. После обновления страницы при необходимости войдите заново.
 
 | Раздел | Что настроить |
 |---|---|
