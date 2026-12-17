@@ -13,7 +13,7 @@ if [ "${1:-}" = "--deps" ]; then
     fi
     apk add ca-bundle openssh-client openssh-keygen luci-base rpcd
 fi
-test -s openwrt/latest.sh || { echo "Missing updater"; exit 1; }
+test -s install.sh || { echo "Missing updater"; exit 1; }
 for asset in kindlebot kindlebot.js menu.json acl.json; do
     test -s "openwrt/luci/$asset" || { echo "Missing LuCI asset: $asset"; exit 1; }
 done
@@ -40,7 +40,7 @@ if [ ! -f /etc/kindlebot/config.json ]; then
     fi
 fi
 chmod 600 /etc/kindlebot/config.json
-cp openwrt/latest.sh /usr/bin/kindlebot-update.new
+cp install.sh /usr/bin/kindlebot-update.new
 chmod 700 /usr/bin/kindlebot-update.new
 mv /usr/bin/kindlebot-update.new /usr/bin/kindlebot-update
 

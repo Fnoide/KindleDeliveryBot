@@ -6,27 +6,31 @@ Telegram-бот для Kindle Paperwhite 12 с джейлбрейком и NanoP
 
 ## Установка одной командой на NanoPi
 
-Подключитесь по SSH к NanoPi с OpenWrt 25.12 ARM64 под `root`. Вставьте **в терминал NanoPi** следующую строку. Нужен доступ к GitHub и репозиториям apk, а также свободное место в `/tmp` для архива и распаковки и в `/opt` для программ.
+Войдите на NanoPi по SSH под `root` и выполните в терминале роутера
 
 ```sh
-(set +x; set -e; apk update; apk add ca-bundle curl jq; printf 'GitHub token: '; read -rs k; echo; s=$(printf 'Authorization: Bearer %s\n' "$k" | curl -qfsS -H @- -H 'Accept: application/vnd.github.raw+json' https://api.github.com/repos/Fnoide/KindleDeliveryBot/contents/openwrt/latest.sh); printf '%s\n' "$k" | sh -c "$s")
+curl -fsSL https://raw.githubusercontent.com/Fnoide/KindleDeliveryBot/main/install.sh | sh
 ```
 
-Для закрытого репозитория создайте [fine-grained token GitHub](https://github.com/settings/personal-access-tokens/new) со сроком действия на ваш выбор. В **Repository access → Only select repositories** выберите только **Fnoide/KindleDeliveryBot**. В **Repository permissions** задайте **Contents → Read-only**. Введите токен при приглашении `GitHub token:`. Символы скрыты. Не вставляйте секрет прямо в команду. Токен GitHub используется только при скачивании и не сохраняется на роутере. Токен Telegram вводится отдельно в LuCI.
+Команда загружает скрипт из этого репозитория и запускает его с правами root. Перед запуском можно [посмотреть код](install.sh). Если на роутере нет curl, сначала выполните `apk update && apk add ca-bundle curl`.
 
-Команда получает загрузчик из основной ветки и скачивает **последний стабильный релиз** через [GitHub Releases](https://github.com/Fnoide/KindleDeliveryBot/releases/latest). Для архива и SHA256SUMS берутся идентификаторы из одного релиза. Установщик сверяет SHA-256 перед распаковкой, ставит зависимости, службу и страницу LuCI, затем удаляет временные файлы. При отсутствии веб-интерфейса устанавливается `luci-ssl`. Перезапуск rpcd может потребовать повторного входа в LuCI. При первой установке настройте бота через **Services → KindleDeliveryBot** (русский интерфейс — **Службы → KindleDeliveryBot**).
+Скрипт скачивает [последний стабильный релиз ARM64](https://github.com/Fnoide/KindleDeliveryBot/releases/latest) и `SHA256SUMS`, сверяет SHA-256 и устанавливает бота вместе с LuCI. Аккаунт GitHub, токен GitHub и jq на роутере не нужны. Нужны OpenWrt 25.12 ARM64, доступ к GitHub и репозиториям apk, место в `/tmp` для загрузки и распаковки, место в `/opt` для программ.
 
-Для последующих обновлений по SSH достаточно команды
+После установки откройте **Services → KindleDeliveryBot** (в русском интерфейсе **Службы → KindleDeliveryBot**). Введите токен Telegram от BotFather и настройте доставку. Если веб-интерфейса не было, установщик добавит `luci-ssl`. После перезапуска rpcd может потребоваться повторный вход в LuCI.
+
+## Обновление
+
+Если установлена версия **v2.1.0**, один раз выполните команду с curl выше. Она заменит старый загрузчик, который запрашивал токен. Начиная с v2.1.1 для обновления по SSH достаточно
 
 ```sh
 kindlebot-update
 ```
 
-Введите действующий токен GitHub при запросе. Обновление сохраняет конфигурацию, ключи и базу данных. Работающая служба будет перезапущена. Перед обновлением сделайте резервную копию данных и дождитесь завершения активных отправок. Обычный коммит в `main` не меняет стабильный релиз. Для выпуска новой версии поддерживается тег `v*`.
+Конфигурация, ключи и база данных сохраняются. Работающая служба будет перезапущена. Перед обновлением сделайте резервную копию данных и дождитесь завершения активных отправок. Коммит в `main` сам по себе не меняет стабильный релиз. Для выпуска новой версии поддерживается тег `v*`.
 
 ## Установка по SSH из локального архива
 
-Скачайте архив **KindleDeliveryBot-linux-arm64.tar.gz** из [последней успешной сборки](https://github.com/Fnoide/KindleDeliveryBot/actions/workflows/arm64.yml) после входа в GitHub. В разделе **Artifacts** откройте ZIP и извлеките архив `.tar.gz` и `SHA256SUMS`. Сверьте SHA-256 перед установкой. Исходники из **Code → Download ZIP** не содержат собранные программы.
+Скачайте **KindleDeliveryBot-linux-arm64.tar.gz** и **SHA256SUMS** со [страницы релиза](https://github.com/Fnoide/KindleDeliveryBot/releases/latest). Сверьте SHA-256 перед установкой. Исходники из **Code → Download ZIP** не содержат собранные программы.
 
 Запускайте команду на компьютере из каталога с архивом. Замените `192.168.1.1` на адрес NanoPi. Для новой установки нужен OpenWrt 25.12 ARM64 с доступом к репозиториям apk. Должно хватать места в `/tmp` для распаковки и в `/opt` для программ. Для обновления сначала сохраните резервную копию настроек и данных, как описано в шаге 1.
 

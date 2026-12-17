@@ -1,5 +1,6 @@
 #!/bin/sh
-# Exercise the installer against a local release with no network or root rights.
+# Simulate a public release. The bootstrap must work over a pipe and without
+# stdin, credentials, jq, GitHub API calls, network access or real root rights.
 set -eu
 source_dir=$(pwd)
 fixture=$(mktemp -d)
@@ -9,48 +10,38 @@ cd "$fixture"
 mkdir -p bin KindleDeliveryBot/openwrt
 printf '#!/bin/sh\necho 0\n' > bin/id
 printf '#!/bin/sh\necho aarch64\n' > bin/uname
+printf '#!/bin/sh\nexit 1\n' > bin/apk
 cat > bin/curl <<'SH'
 #!/bin/sh
 set -eu
-case "$*" in *fake_secret*) echo 'Token exposed in argv' >&2; exit 1 ;; esac
-read -r header
-[ "$header" = 'Authorization: Bearer fake_secret' ]
+case "$*" in *Authorization*|*api.github.com*|*@-*) exit 1 ;; esac
 while [ "$1" != -o ]; do shift; done
-case "$3" in
-    */releases/latest) file=metadata ;;
-    */releases/assets/42) file=SHA256SUMS ;;
-    */releases/assets/43) file=KindleDeliveryBot-linux-arm64.tar.gz ;;
-    *) exit 1 ;;
-esac
-cp "$fixture/$file" "$2"
+[ "$3" = "https://github.com/Fnoide/KindleDeliveryBot/releases/latest/download/$2" ]
+cp "$fixture/$2" "$2"
 SH
 chmod +x bin/*
 export PATH="$fixture/bin:$PATH"
 cat > KindleDeliveryBot/openwrt/install.sh <<'SH'
 set -eu
 [ "$1" = --deps ]
-[ -z "${secret:-}" ]
 pwd > "$fixture/installed"
 SH
+cp "$source_dir/install.sh" KindleDeliveryBot/
 name=KindleDeliveryBot-linux-arm64.tar.gz
 tar -czf "$name" KindleDeliveryBot
 sha256sum "$name" > SHA256SUMS
-cat > metadata <<'JSON'
-{"tag_name":"v2.1.0","assets":[
-  {"name":"unrelated","id":9,"state":"uploaded"},
-  {"name":"KindleDeliveryBot-linux-arm64.tar.gz","id":43,"state":"uploaded"},
-  {"name":"SHA256SUMS","id":42,"state":"uploaded"}
-]}
-JSON
-run() { printf 'fake_secret\n' | sh "$source_dir/openwrt/latest.sh"; }
-run
+cat "$source_dir/install.sh" | sh
 test -s installed
 test ! -d "$(cat installed)"
+rm installed
+run() { sh "$source_dir/install.sh" </dev/null; }
+run
+test -s installed
 rm installed
 printf 'modified' >> "$name"
 if run; then echo 'Accepted corrupt archive' >&2; exit 1; fi
 test ! -e installed
-echo '{"tag_name":"v2.1.0","assets":[]}' > metadata
+printf 'missing\n' > SHA256SUMS
 if run; then echo 'Accepted incomplete release' >&2; exit 1; fi
 test ! -e installed
-echo 'Installer checks passed'
+echo 'Public installer checks passed'

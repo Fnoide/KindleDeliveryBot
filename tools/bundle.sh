@@ -19,7 +19,7 @@ CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld CARGO_PROFILE_RELEASE_LT
 cp "$work/boko/bin/boko" "$bin/"
 cp "$HOME"/.cargo/registry/src/*/boko-0.6.0/LICENSE "$bin/LICENSE-GPL-3.0"
 chmod 755 "$bin/kindlebot" "$bin/go-comic-converter" "$bin/boko" "$bin/fbc"
-cp -R openwrt converter README.md THIRD_PARTY.md config.example.json "$pkg/"
+cp -R openwrt converter install.sh README.md THIRD_PARTY.md config.example.json "$pkg/"
 for prog in kindlebot fbc boko go-comic-converter; do
     readelf -h "$bin/$prog" | grep AArch64
     if readelf -l "$bin/$prog" | grep INTERP; then echo "Dynamic interpreter: $prog"; exit 1; fi

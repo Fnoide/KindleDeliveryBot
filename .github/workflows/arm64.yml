@@ -22,7 +22,7 @@ jobs:
           node --check openwrt/luci/kindlebot.js
           jq -e '."admin/services/kindlebot".action.path == "kindlebot"' openwrt/luci/menu.json
           sh -n openwrt/install.sh
-          sh -n openwrt/latest.sh
+          sh -n install.sh
           sh tools/test-latest.sh
           sh -n openwrt/luci/kindlebot
           go mod verify
