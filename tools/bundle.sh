@@ -32,5 +32,7 @@ for prog in fbc boko go-comic-converter; do
 done
 jq --arg root "$work" '.telegram_token="1:dummy" | .allowed_users=[1] | .data_dir=$root | .tool_dir=($root+"/emulated") | .devices={} | .smtp.password="dummy"' config.example.json > "$work/test.json"
 qemu-aarch64-static "$bin/kindlebot" -config "$work/test.json" test-converter
+qemu-aarch64-static "$bin/kindlebot" rpc list | jq -e 'has("get") and has("save") and has("control") and has("status")'
+echo '{}' | qemu-aarch64-static "$bin/kindlebot" -config "$work/test.json" rpc call get | jq -e '(.settings | fromjson | .telegram_token) == "" and .has_token'
 tar -C "$work" -czf dist/KindleDeliveryBot-linux-arm64.tar.gz KindleDeliveryBot
 (cd dist && sha256sum KindleDeliveryBot-linux-arm64.tar.gz > SHA256SUMS)

@@ -4,6 +4,51 @@ Telegram-бот для Kindle Paperwhite 12 с джейлбрейком и NanoP
 
 [Сборки ARM64](https://github.com/Fnoide/KindleDeliveryBot/actions/workflows/arm64.yml) · [Релизы](https://github.com/Fnoide/KindleDeliveryBot/releases) · [Шаблон настроек](config.example.json) · [Конвертеры и лицензии](THIRD_PARTY.md)
 
+## Быстрая установка по SSH
+
+Скачайте архив **KindleDeliveryBot-linux-arm64.tar.gz** из [последней успешной сборки](https://github.com/Fnoide/KindleDeliveryBot/actions/workflows/arm64.yml) после входа в GitHub. В разделе **Artifacts** откройте ZIP и извлеките архив `.tar.gz` и `SHA256SUMS`. Сверьте SHA-256 перед установкой. Исходники из **Code → Download ZIP** не содержат собранные программы.
+
+Запускайте команду на компьютере из каталога с архивом. Замените `192.168.1.1` на адрес NanoPi. Для новой установки нужен OpenWrt 25.12 ARM64 с доступом к репозиториям apk. Должно хватать места в `/tmp` для распаковки и в `/opt` для программ. Для обновления сначала сохраните резервную копию настроек и данных, как описано в шаге 1.
+
+**PowerShell 7 и новее**
+
+```powershell
+scp -O .\KindleDeliveryBot-linux-arm64.tar.gz root@192.168.1.1:/tmp/ && ssh root@192.168.1.1 'set -eu; cd "$(mktemp -d)"; tar -xzf /tmp/KindleDeliveryBot-linux-arm64.tar.gz; sh KindleDeliveryBot/openwrt/install.sh --deps'
+```
+
+**Linux, macOS или Git Bash** — передача и установка одной командой
+
+```sh
+ssh -T root@192.168.1.1 'set -eu; cd "$(mktemp -d)"; tar -xzf -; sh KindleDeliveryBot/openwrt/install.sh --deps' < KindleDeliveryBot-linux-arm64.tar.gz
+```
+
+**Если вы уже подключились к NanoPi по SSH** и архив лежит в `/tmp`
+
+```sh
+(set -eu; cd "$(mktemp -d)"; tar -xzf /tmp/KindleDeliveryBot-linux-arm64.tar.gz; sh KindleDeliveryBot/openwrt/install.sh --deps)
+```
+
+`--deps` устанавливает зависимости через apk. Установщик перезапускает rpcd, поэтому может потребоваться повторный вход в LuCI. Уже работающая служба бота запустится снова с текущими настройками. При первой установке настройте её через панель. При наличии смонтированного `/mnt/storage` установщик создаст там каталог `kindlebot`. Для другого накопителя создайте каталог вручную и укажите его в разделе «Ресурсы».
+
+## Настройка в LuCI
+
+Откройте веб-интерфейс роутера по HTTPS и перейдите в **Службы → KindleDeliveryBot** (`/cgi-bin/luci/admin/services/kindlebot`). Если в сборке нет веб-интерфейса, сначала установите его по SSH командой `apk update && apk add luci-ssl`. После обновления страницы при необходимости войдите заново.
+
+| Раздел | Что настроить |
+|---|---|
+| Telegram | Токен BotFather, разрешённые числовые ID через запятую, каталог локального API при необходимости |
+| Kindle по Wi-Fi | Устройства, SSH-порт, пути к ключу и known_hosts, папки для Kindle и KOReader. Ключ и отпечаток подготовьте по шагу 3 |
+| Amazon | Включение SMTP, TLS или STARTTLS, логин, пароль приложения, разрешённый отправитель, адреса Kindle и размер вложения |
+| Ресурсы | Постоянный каталог данных, лимиты файлов и очереди, обработчики, nice, таймаут и резервный Calibre |
+
+Для доставки только через Amazon удалите демонстрационное устройство и включите SMTP. Для Wi-Fi оставьте почту выключенной. Отключение SMTP с последующим сохранением удаляет его настройки. Должен остаться хотя бы один способ доставки.
+
+Нажмите **Сохранить и перезапустить**, затем **Включить автозапуск**. Кнопка **Сохранить** только обновляет файл. Блок «Служба» показывает состояние процесса и ресурсы, позволяет включать автозапуск, запускать и останавливать бота. Если служба не запускается, проверьте `logread -e kindlebot` и шаг 5.
+
+Панель использует `/etc/kindlebot/config.json`. Пустые поля токена и пароля сохраняют ранее заданные значения. При изменении сервера, порта, режима защиты или логина SMTP введите пароль повторно. Рабочие секреты не возвращаются в браузер. Путь к исполняемым программам `tool_dir` меняется только по SSH. Давайте право записи `luci-app-kindlebot` только доверенным администраторам роутера.
+
+Если пункт меню отсутствует, проверьте `ubus -v list kindlebot`. Должны быть доступны методы `get`, `save`, `status`, `control`. После переустановки обновите страницу без кэша. Команда `ubus call kindlebot status '{}'` выводит состояние без секретов.
+
 ## Как отправить книгу
 
 1. В личном чате с ботом отправьте `/start`.
@@ -39,7 +84,9 @@ Telegram-бот для Kindle Paperwhite 12 с джейлбрейком и NanoP
 При отправке через Amazon папку и обработку определяет сервис. Статус «Принято SMTP» означает приём письма почтовым сервером. Проверьте возможный запрос подтверждения от Amazon, затем синхронизируйте Kindle. Пароль Amazon нигде не требуется.
 
 
-## 1. Установите на NanoPi
+## 1. Ручная установка на NanoPi
+
+Если использовали быструю установку, повторно распаковывать архив и устанавливать службу не требуется.
 
 Используйте **KindleDeliveryBot-linux-arm64.tar.gz** из последнего успешного запуска Actions или релиза. В архиве есть четыре исполняемых файла. Архив исходников GitHub для установки не подходит. Пример для PowerShell
 
@@ -64,7 +111,7 @@ cd /tmp
 tar -xzf KindleDeliveryBot-linux-arm64.tar.gz
 cd /tmp/KindleDeliveryBot
 apk update
-apk add ca-bundle openssh-client openssh-keygen
+apk add ca-bundle openssh-client openssh-keygen luci-base rpcd
 ssh -V
 mkdir -p /mnt/storage/kindlebot
 chmod 700 /mnt/storage/kindlebot
@@ -129,7 +176,7 @@ ssh -F /dev/null -o IdentitiesOnly=yes -o UserKnownHostsFile=/etc/kindlebot/keys
 
 ## 4. Настройте Telegram и Amazon
 
-Откройте `vi /etc/kindlebot/config.json`. Пароли и токены вводите только на NanoPi. Не помещайте рабочий конфиг в архивы для публикации.
+Используйте LuCI или откройте `vi /etc/kindlebot/config.json` по SSH. Не помещайте рабочий конфиг в архивы для публикации.
 
 - Создайте отдельного бота командой `/newbot` у [BotFather](https://t.me/BotFather). Запишите `telegram_token`. Не запускайте для него второй обработчик или webhook.
 - Замените `allowed_users` на список числовых ID доверенных пользователей. Свой ID можно получить, написав боту до запуска и локально вызвав `getUpdates` как показано ниже. Доступ разрешён только в личных чатах. Каждый пользователь видит свои задания и избранное. Устройства, исходящие почтовые настройки и папка inbox общие.

@@ -151,6 +151,9 @@ func start() error {
 	flag.Parse()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if flag.Arg(0) == "rpc" {
+		return serveRPC(ctx, *path, flag.Arg(1), flag.Arg(2), os.Stdin, os.Stdout)
+	}
 	if flag.Arg(0) == "ids" {
 		data, e := os.ReadFile(*path)
 		if e != nil {

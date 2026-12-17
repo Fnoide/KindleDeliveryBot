@@ -1,0 +1,8 @@
+{
+  "admin/services/kindlebot": {
+    "title": "KindleDeliveryBot",
+    "order": 85,
+    "action": { "type": "view", "path": "kindlebot" },
+    "depends": { "acl": [ "luci-app-kindlebot" ] }
+  }
+}

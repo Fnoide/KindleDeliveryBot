@@ -17,36 +17,43 @@ import (
 const mib = 1 << 20
 
 type Config struct {
-	Token   string  `json:"telegram_token"`
-	Users   []int64 `json:"allowed_users"`
-	Root    string  `json:"data_dir"`
-	Local   string  `json:"local_api_dir"`
-	Max     int64   `json:"max_local_mb"`
-	Queue   int64   `json:"max_queue_mb"`
-	Devices map[string]Device
-	SMTP    *MailConfig
-	Image   string `json:"converter_image"`
-	Memory  string `json:"converter_memory"`
-	Workers int    `json:"workers"`
-	Nice    int    `json:"nice"`
-	ToolDir string `json:"tool_dir"`
-	Timeout int    `json:"conversion_timeout_sec"`
+	Token   string            `json:"telegram_token"`
+	Users   []int64           `json:"allowed_users"`
+	Root    string            `json:"data_dir"`
+	Local   string            `json:"local_api_dir"`
+	Max     int64             `json:"max_local_mb"`
+	Queue   int64             `json:"max_queue_mb"`
+	Devices map[string]Device `json:"devices"`
+	SMTP    *MailConfig       `json:"smtp"`
+	Image   string            `json:"converter_image"`
+	Memory  string            `json:"converter_memory"`
+	Workers int               `json:"workers"`
+	Nice    int               `json:"nice"`
+	ToolDir string            `json:"tool_dir"`
+	Timeout int               `json:"conversion_timeout_sec"`
 }
 type Device struct {
-	Label, Host, User, Key string
-	Port                   int
-	Known                  string `json:"known_hosts"`
-	Folders                map[string]Folder
+	Label   string            `json:"label"`
+	Host    string            `json:"host"`
+	User    string            `json:"user"`
+	Key     string            `json:"key"`
+	Port    int               `json:"port"`
+	Known   string            `json:"known_hosts"`
+	Folders map[string]Folder `json:"folders"`
 }
 type Folder struct {
 	Path   string `json:"path"`
 	Reader string `json:"reader"`
 }
 type MailConfig struct {
-	Host, Security, User, Password, Sender string
-	Port                                   int
-	Accounts                               []string
-	Limit                                  int64 `json:"max_attachment_mb"`
+	Host     string   `json:"host"`
+	Security string   `json:"security"`
+	User     string   `json:"user"`
+	Password string   `json:"password"`
+	Sender   string   `json:"sender"`
+	Port     int      `json:"port"`
+	Accounts []string `json:"accounts"`
+	Limit    int64    `json:"max_attachment_mb"`
 }
 type Dest struct {
 	Folder
@@ -65,13 +72,19 @@ var idPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,20}$`)
 var kindleAddress = regexp.MustCompile(`(?i)^[a-z0-9._+-]{1,88}@kindle\.com$`)
 var hostPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9.-]*$`)
 
-func loadConfig(file string) (Config, error) {
+func parseConfig(data []byte) (Config, error) {
 	c := Config{Workers: 1, Nice: 12, Timeout: 1200, Memory: "768m", ToolDir: "/opt/kindlebot/bin"}
+	err := json.Unmarshal(bytes.TrimPrefix(data, []byte{239, 187, 191}), &c)
+	return c, err
+}
+
+func loadConfig(file string) (Config, error) {
 	data, e := os.ReadFile(file)
 	if e != nil {
-		return c, e
+		return Config{}, e
 	}
-	if e = json.Unmarshal(bytes.TrimPrefix(data, []byte{239, 187, 191}), &c); e != nil {
+	c, e := parseConfig(data)
+	if e != nil {
 		return c, e
 	}
 	if !regexp.MustCompile(`^[0-9]+:[\w-]+$`).MatchString(c.Token) || strings.Contains(c.Token, "REPLACE_ME") || len(c.Users) == 0 {
@@ -93,6 +106,9 @@ func loadConfig(file string) (Config, error) {
 	}
 	if c.Workers < 1 || c.Workers > 4 || c.Nice < 0 || c.Nice > 19 || c.Timeout < 10 || c.Timeout > 86400 || c.Max < 1 || c.Max > 4096 || c.Queue < 1 || c.Queue > 1048576 || !filepath.IsAbs(c.ToolDir) {
 		return c, errors.New("проверьте лимиты и tool_dir")
+	}
+	if c.Image != "" && (!regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_./:@-]*$`).MatchString(c.Image) || !regexp.MustCompile(`^[1-9][0-9]*[kmgtKMGT]?$`).MatchString(c.Memory)) {
+		return c, errors.New("проверьте имя образа и лимит памяти Calibre")
 	}
 	if len(c.Devices) == 0 && c.SMTP == nil {
 		return c, errors.New("нет получателей")
