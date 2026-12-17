@@ -1,0 +1,35 @@
+{
+  "telegram_token": "123456789:REPLACE_ME",
+  "allowed_users": [0],
+  "data_dir": "/mnt/storage/kindlebot",
+  "local_api_dir": null,
+  "max_local_mb": 500,
+  "max_queue_mb": 2048,
+  "converter_image": "kindle-calibre:1",
+  "converter_memory": "768m",
+  "devices": {
+    "pw12": {
+      "label": "Paperwhite 12",
+      "host": "192.168.1.52",
+      "port": 2222,
+      "user": "root",
+      "key": "/etc/kindlebot/keys/pw12",
+      "known_hosts": "/etc/kindlebot/keys/known_hosts",
+      "folders": {
+        "books": {"path": "/mnt/us/documents/Books", "reader": "stock"},
+        "ko": {"path": "/mnt/us/Books", "reader": "ko"},
+        "manga": {"path": "/mnt/us/Manga", "reader": "ko"}
+      }
+    }
+  },
+  "smtp": {
+    "host": "smtp.example.org",
+    "port": 465,
+    "security": "ssl",
+    "user": "reader@example.org",
+    "password": "REPLACE_ME",
+    "sender": "reader@example.org",
+    "max_attachment_mb": 17,
+    "accounts": []
+  }
+}

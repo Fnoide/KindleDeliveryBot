@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+config.json
+*.sqlite*
+data/
+keys/
+.env
+*.env
+inbox/
+jobs/
+*.key
+*.pem
+*.tar.gz
+*.zip
