@@ -53,7 +53,7 @@ func TestLuCIContract(t *testing.T) {
 	must(t, serveRPC(t.Context(), "", "list", "", nil, &buf))
 	var methods map[string]Params
 	must(t, json.Unmarshal(buf.Bytes(), &methods))
-	if len(methods) != 4 || methods["save"]["settings"] != "" || methods["control"]["action"] != "" {
+	if len(methods) != 5 || methods["setup"]["action"] != "" || methods["save"]["settings"] != "" || methods["control"]["action"] != "" {
 		t.Fatal(methods)
 	}
 	type permissions struct {

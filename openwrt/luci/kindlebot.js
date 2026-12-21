@@ -11,6 +11,7 @@ const getConfig = method('get');
 const getStatus = method('status');
 const saveConfig = method('save', ['settings', 'revision']);
 const control = method('control', ['action']);
+const setup = method('setup', ['action', 'settings']);
 
 function checked(result) {
 	if (!result || result.error)
@@ -110,6 +111,70 @@ function editor(container, items, title, fill) {
 	container.appendChild(block);
 }
 
+function pairingPanel(block, key, host, port, user, identity, known) {
+	const dir = '/etc/kindlebot/keys/';
+	const box = E('div', { 'class': 'kdb-setup' });
+	const actions = E('div', { 'class': 'kdb-bar' });
+	const status = E('p', { 'role': 'status', 'class': 'kdb-health' });
+	const pub = E('textarea', { 'readonly': 'readonly', 'rows': '3', 'aria-label': 'Публичный ключ NanoPi' });
+	pub.hidden = true;
+	pub.addEventListener('click', function() { pub.select(); });
+	const info = E('p', {}, '1. Подготовьте ключ. Скопируйте строку целиком в authorized_keys SSH-сервера Kindle. В KOReader путь обычно settings/SSH/authorized_keys. Сохраните прежние строки.');
+	const help = E('p', {}, '2. Включите Wi-Fi и SSH на ридере. Укажите его адрес и порт выше. Подключите Kindle и проверьте соединение.');
+	let generation = 0, last = key.value.trim();
+	function reset() {
+		generation++;
+		if (identity.value === dir + last) identity.value = dir + key.value.trim();
+		last = key.value.trim();
+		status.textContent = '';
+		pub.hidden = true;
+	}
+	[key, host, port, user, identity, known].forEach(function(input) { input.addEventListener('input', reset); });
+	function run(action) {
+		const params = { id: key.value.trim(), host: host.value.trim(), port: Number(port.value), user: user.value.trim() };
+		if (identity.value.trim() !== dir + params.id || known.value.trim() !== dir + 'known_hosts')
+			throw new Error('Для мастера нужны стандартные пути ' + dir + params.id + ' и ' + dir + 'known_hosts. Для своих файлов настройте SSH вручную.');
+		const current = ++generation;
+		function call(name) { return setup(name, JSON.stringify(params)).then(checked); }
+		status.textContent = action === 'key' ? 'Подготовка ключа…' : 'Подключение к Kindle…';
+		return call(action).then(function(r) {
+			if (generation !== current) return;
+			if (action === 'key') {
+				pub.value = r.public_key;
+				pub.hidden = false;
+				pub.focus(); pub.select();
+				status.textContent = 'Публичный ключ готов. Если он уже добавлен на Kindle, повторно копировать его не нужно.';
+				return;
+			}
+			if (action === 'test') {
+				status.textContent = 'Соединение работает. Вход по ключу, доступ к памяти Kindle и sha256sum проверены. Сохраните настройки.';
+				return;
+			}
+			const details = params.host + ':' + params.port + ' · ' + r.algorithm + '\n' + r.fingerprint;
+			if (r.trusted) {
+				status.textContent = 'Ключ уже подтверждён. Проверьте соединение.\n' + details;
+				return;
+			}
+			status.textContent = details;
+			if (!window.confirm('Сверьте отпечаток SSH-сервера с отпечатком на самом Kindle или из другого доверенного источника.\n\n' + details + '\n\nОтпечаток совпадает? Сохранить ключ ридера?')) {
+				status.textContent = 'Ключ не сохранён.\n' + details;
+				return;
+			}
+			params.fingerprint = r.fingerprint;
+			return call('trust').then(function() {
+				if (generation === current) status.textContent = 'Ключ Kindle сохранён. Нажмите «Проверить соединение».\n' + details;
+			});
+		}).catch(function(e) {
+			if (generation === current) status.textContent = e.message;
+		});
+	}
+	actions.appendChild(button('Подготовить ключ', function() { return run('key'); }, 'cbi-button-action'));
+	actions.appendChild(button('Подключить Kindle', function() { return run('probe'); }, 'cbi-button-positive'));
+	actions.appendChild(button('Проверить соединение', function() { return run('test'); }));
+	box.append(info, pub, help, actions, status);
+	block.appendChild(box);
+}
+
 function deviceForm(container, devices, id, d) {
 	editor(container, devices, 'Устройство Kindle', function(block) {
 		const key = text(block, 'ID устройства', id, 'Сохраняйте ID неизменным для избранного и очереди.');
@@ -119,7 +184,8 @@ function deviceForm(container, devices, id, d) {
 		const user = text(block, 'Пользователь SSH', d.user || 'root');
 		const identity = text(block, 'Путь к приватному ключу', d.key || '/etc/kindlebot/keys/' + id);
 		const known = text(block, 'Файл known_hosts', d.known_hosts || '/etc/kindlebot/keys/known_hosts',
-			'Создайте ключ и подтвердите отпечаток Kindle по SSH до сохранения.');
+			'Настройки можно сохранить до подключения. Для запуска службы нужны ключ и known_hosts.');
+		pairingPanel(block, key, host, port, user, identity, known);
 		const folders = [], area = E('div');
 		function addFolder(fid, folder) {
 			editor(area, folders, 'Папка', function(row) {
@@ -149,6 +215,7 @@ return view.extend({
 		const writable = typeof L.hasViewPermission !== 'function' || !!L.hasViewPermission();
 		const root = E('div', { 'class': 'kdb-view' }, [
 			E('style', {}, '.kdb-view [hidden]{display:none!important}.kdb-view fieldset{margin:0;padding:0;border:0;min-width:0}.kdb-view .kdb-bar{display:flex;flex-wrap:wrap;align-items:center;gap:.55rem;margin:.75rem 0}.kdb-view .kdb-editor{padding:0 1rem 1rem;border-inline-start:3px solid #71869b;margin:.9rem 0}.kdb-view .kdb-field{display:block}.kdb-view .cbi-value-description{display:block;margin-top:.3rem}.kdb-view .kdb-field input:not([type=checkbox]){width:26rem;max-width:100%}.kdb-view .kdb-health{white-space:pre-line;line-height:1.6}.kdb-view .kdb-editor strong{margin-inline-end:auto}'),
+			E('style', {}, '.kdb-setup{border:1px solid #8094aa66;border-radius:.4rem;padding:.8rem;margin:1rem 0}.kdb-setup textarea{width:100%;font-family:monospace}.kdb-setup p{margin:.5rem 0;overflow-wrap:anywhere}'),
 			E('h2', {}, 'KindleDeliveryBot')
 		]);
 		const service = section('Служба');
@@ -179,6 +246,11 @@ return view.extend({
 		service.appendChild(health);
 		service.appendChild(controls);
 		root.appendChild(service);
+		if (!state.has_token) {
+			const intro = section('Первый запуск');
+			intro.appendChild(E('p', {}, 'Укажите токен и Telegram ID. В «Ресурсах» проверьте каталог данных. Настройки можно сохранить сразу. Затем подключите Kindle по Wi-Fi или настройте Amazon.'));
+			root.appendChild(intro);
+		}
 
 		const tabs = E('div', { 'class': 'kdb-bar' });
 		const form = E('fieldset');
@@ -226,7 +298,24 @@ return view.extend({
 			password.placeholder = state.has_password ? 'Сохранён · оставить без изменений' : 'Введите пароль';
 		}
 		placeholders();
-		const dir = text(resources, 'Каталог данных', cfg.data_dir, 'Создайте папку на постоянном накопителе. При смене пути очередь автоматически не переносится.');
+		const dir = text(resources, 'Каталог данных', state.suggested || cfg.data_dir, 'Предложенные папки создаются при сохранении. Для своего пути укажите существующую папку. Очередь при смене пути не переносится.');
+		const drives = E('div', { 'class': 'kdb-bar' });
+		const storageHint = E('p', { 'role': 'status' });
+		const options = Array.isArray(state.storage) ? state.storage : [];
+		function showSpace() {
+			const drive = options.find(function(opt) { return opt.path === dir.value.trim(); });
+			storageHint.textContent = drive ? 'Свободно на выбранном диске — ' + drive.free + ' МиБ' +
+				(drive.free < 512 ? '. Мало места для конвертации манги и крупных книг.' : '') : 'Проверьте доступность указанной папки.';
+		}
+		options.forEach(function(opt) {
+			const label = (opt.path === '/opt/kindlebot/data' ? 'Системный раздел' : opt.path) + ' · ' + opt.free + ' МиБ';
+			const choice = button('', function() { dir.value = opt.path; showSpace(); });
+			choice.textContent = label;
+			drives.appendChild(choice);
+		});
+		dir.addEventListener('input', showSpace);
+		showSpace();
+		resources.append(drives, storageHint);
 		const maxFile = integer(resources, 'Файл, МиБ', cfg.max_local_mb, 1, 4096);
 		const maxQueue = integer(resources, 'Очередь, МиБ', cfg.max_queue_mb, 1, 1048576);
 		const workers = integer(resources, 'Обработчики', cfg.workers, 1, 4);
@@ -261,7 +350,7 @@ return view.extend({
 			return saveConfig(JSON.stringify(conf), state.revision).then(checked).then(function(reply) {
 				state = reply;
 				token.value = ''; password.value = ''; placeholders();
-				if (!apply) { notify('Настройки сохранены. Для применения перезапустите службу.', 'info'); return; }
+				if (!apply) { notify('Настройки сохранены. Перед запуском завершите подключение Kindle, если используете Wi-Fi.', 'info'); return refresh(); }
 				return control('restart').then(checked).then(function() {
 					notify('Настройки сохранены. Запрошен перезапуск службы.', 'info');
 					return new Promise(function(done) { window.setTimeout(done, 1000); });

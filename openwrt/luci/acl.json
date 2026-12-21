@@ -2,6 +2,6 @@
   "luci-app-kindlebot": {
     "description": "Administer KindleDeliveryBot configuration and service",
     "read": { "ubus": { "kindlebot": [ "get", "status" ] } },
-    "write": { "ubus": { "kindlebot": [ "save", "control" ] } }
+    "write": { "ubus": { "kindlebot": [ "save", "control", "setup" ] } }
   }
 }

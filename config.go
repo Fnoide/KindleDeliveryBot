@@ -79,6 +79,10 @@ func parseConfig(data []byte) (Config, error) {
 }
 
 func loadConfig(file string) (Config, error) {
+	return readConfig(file, false)
+}
+
+func readConfig(file string, saving bool) (Config, error) {
 	data, e := os.ReadFile(file)
 	if e != nil {
 		return Config{}, e
@@ -95,14 +99,8 @@ func loadConfig(file string) (Config, error) {
 			return c, errors.New("нужен числовой Telegram ID")
 		}
 	}
-	for _, p := range []string{c.Root, c.Local} {
-		if p == "" && c.Root != "" {
-			continue
-		}
-		st, e := os.Stat(p)
-		if e != nil || !st.IsDir() || !filepath.IsAbs(p) || strings.Contains(p, ",") {
-			return c, errors.New("проверьте накопитель, data_dir и local_api_dir")
-		}
+	if c.Local != "" && !existingDir(c.Local) {
+		return c, fmt.Errorf("Telegram → Каталог локального API: папка %q недоступна. Для обычного Telegram оставьте поле пустым", c.Local)
 	}
 	if c.Workers < 1 || c.Workers > 4 || c.Nice < 0 || c.Nice > 19 || c.Timeout < 10 || c.Timeout > 86400 || c.Max < 1 || c.Max > 4096 || c.Queue < 1 || c.Queue > 1048576 || !filepath.IsAbs(c.ToolDir) {
 		return c, errors.New("проверьте лимиты и tool_dir")
@@ -115,17 +113,23 @@ func loadConfig(file string) (Config, error) {
 	}
 	for key, d := range c.Devices {
 		if !idPattern.MatchString(key) || !idPattern.MatchString(d.User) || !hostPattern.MatchString(d.Host) || d.Port < 1 || d.Port > 65535 || d.Label == "" || len(d.Folders) == 0 {
-			return c, errors.New("ошибка в профиле Kindle")
+			return c, fmt.Errorf("Kindle %s: проверьте ID, название, адрес, порт, пользователя и папки", key)
 		}
 		for _, p := range []string{d.Key, d.Known} {
 			st, e := os.Stat(p)
-			if !filepath.IsAbs(p) || e != nil || !st.Mode().IsRegular() {
-				return c, fmt.Errorf("проверьте файл SSH %s", p)
+			if !filepath.IsAbs(p) || strings.ContainsAny(p, "\r\n\x00") {
+				return c, fmt.Errorf("Kindle %s: укажите абсолютный путь к файлу SSH", key)
+			}
+			if saving && os.IsNotExist(e) {
+				continue
+			}
+			if e != nil || !st.Mode().IsRegular() || st.Size() == 0 {
+				return c, fmt.Errorf("Kindle %s: недоступен файл %s. В разделе «Kindle по Wi-Fi» подготовьте ключ и нажмите «Подключить Kindle»", key, p)
 			}
 		}
 		for k, f := range d.Folders {
 			if !idPattern.MatchString(k) || !validFolder(f) {
-				return c, errors.New("проверьте папку Kindle")
+				return c, fmt.Errorf("Kindle %s: проверьте ID и путь папки %s. Нужен путь внутри /mnt/us/ без завершающего слеша", key, k)
 			}
 		}
 	}
@@ -138,6 +142,9 @@ func loadConfig(file string) (Config, error) {
 				return c, errors.New("неверный адрес Kindle")
 			}
 		}
+	}
+	if err := checkDataDir(c.Root, saving); err != nil {
+		return c, err
 	}
 	return c, nil
 }

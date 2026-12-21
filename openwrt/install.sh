@@ -11,7 +11,7 @@ if [ "${1:-}" = "--deps" ]; then
     if [ ! -f /www/cgi-bin/luci ]; then
         apk add luci-ssl
     fi
-    apk add ca-bundle openssh-client openssh-keygen luci-base rpcd
+    apk add ca-bundle openssh-client openssh-keygen openssh-client-utils luci-base rpcd
 fi
 test -s install.sh || { echo "Missing updater"; exit 1; }
 for asset in kindlebot kindlebot.js menu.json acl.json; do
@@ -33,11 +33,7 @@ cp openwrt/kindlebot /etc/init.d/kindlebot
 chmod 755 /etc/init.d/kindlebot
 if [ ! -f /etc/kindlebot/config.json ]; then
     cp config.example.json /etc/kindlebot/config.json
-    if grep -qs ' /mnt/storage ' /proc/mounts; then
-        mkdir -p /mnt/storage/kindlebot
-    else
-        echo "Choose an existing data directory on persistent storage in LuCI."
-    fi
+    echo "Choose a data directory in LuCI. It will be created on save."
 fi
 chmod 600 /etc/kindlebot/config.json
 cp install.sh /usr/bin/kindlebot-update.new

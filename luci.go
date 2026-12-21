@@ -35,6 +35,9 @@ func publicSettings(file string) (Params, error) {
 		return nil, errors.New("исправьте синтаксис config.json по SSH")
 	}
 	result := Params{"revision": revision(data), "has_token": configured(c.Token), "has_password": false}
+	options := storageOptions()
+	result["storage"] = options
+	result["suggested"] = suggestDataDir(c, options)
 	c.Token = ""
 	if c.SMTP != nil {
 		result["has_password"] = configured(c.SMTP.Password)
@@ -48,7 +51,7 @@ func publicSettings(file string) (Params, error) {
 	result["settings"] = string(settings)
 	return result, nil
 }
-func saveSettings(file string, req rpcRequest) error {
+func saveSettings(ctx context.Context, file string, req rpcRequest) error {
 	data, e := os.ReadFile(file)
 	if e != nil {
 		return errors.New("не удалось прочитать config.json")
@@ -93,8 +96,18 @@ func saveSettings(file string, req rpcRequest) error {
 	if e != nil || ce != nil {
 		return errors.New("не удалось записать настройки")
 	}
-	if _, e = loadConfig(name); e != nil {
+	if _, e = readConfig(name, true); e != nil {
 		return e
+	}
+	dir := filepath.Join(filepath.Dir(file), "keys")
+	for id, d := range c.Devices {
+		if d.Key == filepath.Join(dir, id) {
+			if _, err := os.Lstat(d.Key); os.IsNotExist(err) {
+				if _, err := pairDevice(ctx, dir, "key", pairing{ID: id}); err != nil {
+					return err
+				}
+			}
+		}
 	}
 	current, e := os.ReadFile(file)
 	if e != nil || revision(current) != req.Revision {
@@ -127,8 +140,14 @@ func rpcCall(ctx context.Context, file, method string, req rpcRequest) (Params, 
 	switch method {
 	case "get":
 		return publicSettings(file)
+	case "setup":
+		var p pairing
+		if json.Unmarshal([]byte(req.Settings), &p) != nil {
+			return nil, errors.New("проверьте параметры Kindle")
+		}
+		return pairDevice(ctx, filepath.Join(filepath.Dir(file), "keys"), req.Action, p)
 	case "save":
-		if e := saveSettings(file, req); e != nil {
+		if e := saveSettings(ctx, file, req); e != nil {
 			return nil, e
 		}
 		return publicSettings(file)
@@ -155,7 +174,7 @@ func rpcCall(ctx context.Context, file, method string, req rpcRequest) (Params, 
 func serveRPC(parent context.Context, file, op, method string, r io.Reader, w io.Writer) error {
 	enc := json.NewEncoder(w)
 	if op == "list" {
-		return enc.Encode(Params{"get": Params{}, "save": Params{"settings": "", "revision": ""}, "control": Params{"action": ""}, "status": Params{}})
+		return enc.Encode(Params{"get": Params{}, "save": Params{"settings": "", "revision": ""}, "control": Params{"action": ""}, "setup": Params{"action": "", "settings": ""}, "status": Params{}})
 	}
 	var req rpcRequest
 	if op != "call" || json.NewDecoder(io.LimitReader(r, 128*1024)).Decode(&req) != nil {

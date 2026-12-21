@@ -176,7 +176,7 @@ func (c Config) push(ctx context.Context, j Job, file string) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "ssh", "-F", "/dev/null", "-T", "-oBatchMode=yes", "-oIdentitiesOnly=yes", "-oStrictHostKeyChecking=yes", "-oConnectTimeout=8", "-oServerAliveInterval=15", "-oServerAliveCountMax=2", "-oGlobalKnownHostsFile=/dev/null", "-oUserKnownHostsFile="+d.Known, "-p", strconv.Itoa(d.Port), "-i", d.Key, d.User+"@"+d.Host, script(j.Dest.Path, j.Output, fmt.Sprintf("%x", h.Sum(nil))))
+	cmd := kindleSSH(ctx, d, 8, script(j.Dest.Path, j.Output, fmt.Sprintf("%x", h.Sum(nil))))
 	var stderr strings.Builder
 	cmd.Stderr = &bounded{&stderr, 8192}
 	cmd.Stdin = f
@@ -207,4 +207,12 @@ func (c Config) push(ctx context.Context, j Job, file string) error {
 		return offline
 	}
 	return errors.New("ошибка записи на Kindle")
+}
+
+func kindleSSH(ctx context.Context, d Device, timeout int, command string) *exec.Cmd {
+	program := "ssh"
+	if _, err := os.Stat("/usr/libexec/ssh-openssh"); err == nil {
+		program = "/usr/libexec/ssh-openssh"
+	}
+	return exec.CommandContext(ctx, program, "-F", "/dev/null", "-T", "-oBatchMode=yes", "-oIdentitiesOnly=yes", "-oStrictHostKeyChecking=yes", "-oConnectTimeout="+strconv.Itoa(timeout), "-oServerAliveInterval=15", "-oServerAliveCountMax=2", "-oGlobalKnownHostsFile=/dev/null", "-oUserKnownHostsFile="+d.Known, "-p", strconv.Itoa(d.Port), "-i", d.Key, d.User+"@"+d.Host, command)
 }
