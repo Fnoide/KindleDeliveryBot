@@ -20,6 +20,7 @@ jobs:
       - name: Test
         run: |
           node --check openwrt/luci/kindlebot.js
+          node tools/test-luci.cjs
           jq -e '."admin/services/kindlebot".action.path == "kindlebot"' openwrt/luci/menu.json
           sh -n openwrt/install.sh
           sh -n install.sh
@@ -45,6 +46,10 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: releases
       - uses: actions/download-artifact@v4
         with:
           name: KindleDeliveryBot-linux-arm64
@@ -52,4 +57,9 @@ jobs:
       - name: Publish tagged release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes dist/*
+        run: |
+          if [ -f "releases/$GITHUB_REF_NAME.md" ]; then
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --notes-file "releases/$GITHUB_REF_NAME.md" dist/*
+          else
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes dist/*
+          fi

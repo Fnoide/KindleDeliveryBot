@@ -1,218 +1,229 @@
 package main
 
 import (
-	"bufio"
 	"context"
-	"crypto/sha256"
-	"crypto/tls"
-	"encoding/base64"
+	"crypto/rand"
 	"errors"
 	"fmt"
-	"io"
-	"mime"
-	"mime/multipart"
-	"net"
-	"net/smtp"
-	"net/textproto"
+	"net/http"
+	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"strconv"
+	"regexp"
 	"strings"
 	"time"
+
+	"github.com/cyrgim/stk"
 )
 
-type lineWriter struct {
-	w   io.Writer
-	col int
+const amazonLimit = 200_000_000
+
+var errTooBig = errors.New("Файл для Send to Kindle больше 200 МБ. Разделите его на тома или уменьшите размер")
+var accountID = regexp.MustCompile(`^[A-Z2-7]{26}$`)
+
+func targetID(account, serial string) string { return revision([]byte(account + "\x00" + serial))[:20] }
+
+func (c Config) enabled(d Dest) bool {
+	current, ok := c.Targets[targetID(d.Account, d.Serial)]
+	return ok && d.Serial != "" && d.Account != "" && current.Account == d.Account && current.Serial == d.Serial
 }
 
-func (l *lineWriter) Write(p []byte) (int, error) {
-	total := 0
-	for len(p) > 0 {
-		if l.col == 76 {
-			if _, e := io.WriteString(l.w, "\r\n"); e != nil {
-				return total, e
-			}
-			l.col = 0
-		}
-		n, e := l.w.Write(p[:min(76-l.col, len(p))])
-		total += n
-		l.col += n
-		p = p[n:]
-		if e != nil {
-			return total, e
-		}
-		if n == 0 {
-			return total, io.ErrShortWrite
-		}
+// Limit the unofficial client's requests to Amazon HTTPS endpoints. Never
+// forward signed headers on a redirect or expose remote errors to Telegram.
+type amazonTransport struct{ base http.RoundTripper }
+
+func (t amazonTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	host := strings.ToLower(req.URL.Hostname())
+	allowed := host == "api.amazon.com" || host == "firs-ta-g7g.amazon.com" || host == "stkservice.amazon.com"
+	if req.Method == "PUT" {
+		allowed = strings.HasSuffix(host, ".amazonaws.com") || strings.HasSuffix(host, ".amazon.com")
 	}
-	return total, nil
+	if !allowed || req.URL.Scheme != "https" || req.URL.User != nil || req.URL.Port() != "" && req.URL.Port() != "443" {
+		return nil, errors.New("неизвестный адрес Send to Kindle")
+	}
+	return t.base.RoundTrip(req)
 }
-func compose(w io.Writer, from, to, name string, src io.Reader) error {
-	body := multipart.NewWriter(w)
-	if _, e := fmt.Fprintf(w, "From: %s\r\nTo: %s\r\nDate: %s\r\nMessage-ID: <%s@%s>\r\nSubject: Kindle Delivery\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=%q\r\n\r\n", from, to, time.Now().Format(time.RFC1123Z), nonce(), strings.SplitN(from, "@", 2)[1], body.Boundary()); e != nil {
-		return e
-	}
-	typ := map[string]string{"epub": "application/epub+zip", "pdf": "application/pdf", "txt": "text/plain", "html": "text/html", "htm": "text/html", "rtf": "application/rtf", "doc": "application/msword", "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"}[extension(name)]
-	if typ == "" {
-		return errors.New("Amazon не принимает этот формат")
-	}
-	part, e := body.CreatePart(textproto.MIMEHeader{"Content-Type": {typ}, "Content-Disposition": {mime.FormatMediaType("attachment", map[string]string{"filename": name})}, "Content-Transfer-Encoding": {"base64"}})
-	if e != nil {
-		return e
-	}
-	buffer := bufio.NewWriterSize(part, 32768)
-	enc := base64.NewEncoder(base64.StdEncoding, &lineWriter{w: buffer})
-	if _, e = io.Copy(enc, src); e != nil {
-		return e
-	}
-	if e = enc.Close(); e != nil {
-		return e
-	}
-	if e = buffer.Flush(); e != nil {
-		return e
-	}
-	return body.Close()
+func amazonHTTP() *http.Client {
+	return &http.Client{Transport: amazonTransport{http.DefaultTransport}, Timeout: 20 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
-func sendMail(ctx context.Context, m *MailConfig, j Job, file string) error {
-	if m == nil || !kindleAddress.MatchString(j.Dest.Email) {
-		return errors.New("проверьте SMTP и адрес Kindle")
+
+func loadAccount(dir, id string) (*stk.Client, error) {
+	missing := errors.New("Подключите аккаунт Amazon заново в LuCI")
+	if !accountID.MatchString(id) {
+		return nil, missing
 	}
-	f, e := os.Open(file)
-	if e != nil {
-		return e
+	f, err := os.Open(filepath.Join(dir, id+".json"))
+	if err != nil {
+		return nil, missing
 	}
 	defer f.Close()
-	info, e := f.Stat()
+	client, err := stk.Load(f)
+	if err != nil {
+		return nil, missing
+	}
+	client.SetHTTPClient(amazonHTTP())
+	return client, nil
+}
+
+func (c Config) deliver(ctx context.Context, j Job, path string) error {
+	if !c.enabled(j.Dest) {
+		return errors.New("Kindle отключён, выберите устройство заново")
+	}
+	client, e := loadAccount(c.accountDir, j.Dest.Account)
 	if e != nil {
 		return e
 	}
-	if info.Size() > m.Limit*mib {
-		return errors.New("вложение превышает лимит почты, используйте Wi-Fi")
+	return sendDocument(ctx, client, j, path)
+}
+func sendDocument(ctx context.Context, client *stk.Client, j Job, path string) error {
+	format := extension(j.Output)
+	if !in(format, amazon) || j.Dest.Serial == "" {
+		return errors.New("Проверьте устройство и формат Send to Kindle")
 	}
-	conf := &tls.Config{ServerName: m.Host, MinVersion: tls.VersionTLS12}
-	dial := net.Dialer{Timeout: 20 * time.Second}
-	conn, e := dial.DialContext(ctx, "tcp", net.JoinHostPort(m.Host, strconv.Itoa(m.Port)))
+	f, e := os.Open(path)
 	if e != nil {
-		return errors.New("SMTP недоступен")
+		return errors.New("Не удалось открыть книгу")
 	}
-	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(5 * time.Minute))
-	if m.Security == "ssl" {
-		conn = tls.Client(conn, conf)
+	defer f.Close()
+	st, e := f.Stat()
+	if e != nil || !st.Mode().IsRegular() || st.Size() == 0 {
+		return errors.New("Книга недоступна или пуста")
 	}
-	s, e := smtp.NewClient(conn, m.Host)
-	if e != nil {
-		return errors.New("нет соединения с SMTP")
+	if st.Size() > amazonLimit {
+		return errTooBig
 	}
-	defer s.Close()
-	if m.Security == "starttls" {
-		if e = s.StartTLS(conf); e != nil {
-			return errors.New("SMTP не подтвердил STARTTLS")
+	sku, e := client.Send(ctx, stk.Document{Content: f, Size: st.Size(), Title: strings.TrimSuffix(j.Output, filepath.Ext(j.Output)), Format: strings.ToUpper(format), Targets: []string{j.Dest.Serial}})
+	if e != nil || sku == "" {
+		var api *stk.APIError
+		if errors.As(e, &api) {
+			if api.Status == 413 {
+				return errTooBig
+			}
+			if api.Status == 401 || api.Status == 403 {
+				return errors.New("Amazon отклонил запрос. Проверьте часы NanoPi и подключение Amazon в LuCI")
+			}
+			return fmt.Errorf("Send to Kindle вернул HTTP %d. Проверьте формат и библиотеку перед повтором", api.Status)
 		}
+		return errors.New("Нет подтверждения от Send to Kindle. Перед повтором проверьте библиотеку Amazon")
 	}
-	if e = s.Auth(smtp.PlainAuth("", m.User, m.Password, m.Host)); e != nil {
-		return errors.New("SMTP отклонил авторизацию, проверьте пароль приложения и поддержку AUTH PLAIN")
-	}
-	if s.Mail(m.Sender) != nil || s.Rcpt(j.Dest.Email) != nil {
-		return errors.New("SMTP отклонил адрес")
-	}
-	w, e := s.Data()
-	if e != nil {
-		return errors.New("SMTP отклонил отправку")
-	}
-	if compose(w, m.Sender, j.Dest.Email, j.Output, f) != nil || w.Close() != nil {
-		return errors.New("SMTP не подтвердил письмо, проверьте почту перед повтором")
-	}
-	_ = s.Quit()
 	return nil
 }
 
-var offline = errors.New("Kindle недоступен. Проверьте Wi-Fi и SSH. Повторю автоматически.")
-
-func quote(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'" }
-func script(dir, name, sum string) string {
-	return "set -eu\ndir=" + quote(dir) + "\nname=" + quote(name) + "\nhash=" + quote(sum) + `
-case "$dir" in /mnt/us/*) [ -d /mnt/us/documents ] || exit 44 ;; esac
-mkdir -p "$dir"
-cd "$dir"
-command -v sha256sum >/dev/null || exit 41
-if [ -e "$name" ]; then
- actual=$(sha256sum < "$name")
- [ "${actual%% *}" = "$hash" ] && exit 0
- exit 42
-fi
-tmp=".kdb-$hash.part"
-trap 'rm -f "$tmp"' EXIT
-cat > "$tmp"
-actual=$(sha256sum < "$tmp")
-[ "${actual%% *}" = "$hash" ] || exit 43
-mv "$tmp" "$name"
-`
-}
-func (c Config) push(ctx context.Context, j Job, file string) error {
-	d, ok := c.Devices[j.Dest.Device]
-	allowed := false
-	for _, f := range d.Folders {
-		if f == j.Dest.Folder && validFolder(f) {
-			allowed = true
-		}
+// Login attempts expire and can be consumed only once. The browser only gets
+// a sign-in URL and a random identifier. The verifier never leaves the router.
+func loginStart(dir string) (Params, error) {
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return nil, err
 	}
-	if !ok || !allowed || filepath.Base(j.Output) != j.Output || strings.ContainsAny(j.Output, "/\\") {
-		return errors.New("профиль или папка недоступны")
-	}
-	f, e := os.Open(file)
-	if e != nil {
-		return e
-	}
-	defer f.Close()
-	h := sha256.New()
-	if _, e = io.Copy(h, f); e != nil {
-		return e
-	}
-	if _, e = f.Seek(0, 0); e != nil {
-		return e
-	}
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Minute)
-	defer cancel()
-	cmd := kindleSSH(ctx, d, 8, script(j.Dest.Path, j.Output, fmt.Sprintf("%x", h.Sum(nil))))
-	var stderr strings.Builder
-	cmd.Stderr = &bounded{&stderr, 8192}
-	cmd.Stdin = f
-	if e = cmd.Run(); e == nil {
-		return nil
-	}
-	if ctx.Err() != nil {
-		return offline
-	}
-	if cmd.ProcessState == nil {
-		return errors.New("не удалось запустить OpenSSH")
-	}
-	switch cmd.ProcessState.ExitCode() {
-	case 41:
-		return errors.New("на Kindle нет sha256sum")
-	case 42:
-		return errors.New("другой файл с этим именем уже существует")
-	case 43:
-		return errors.New("не совпала контрольная сумма")
-	case 44:
-		return errors.New("раздел /mnt/us недоступен")
-	case 255:
-		for _, msg := range []string{"host key", "permission denied", "identification has changed", "bad permissions", "bad configuration", "no such identity"} {
-			if strings.Contains(strings.ToLower(stderr.String()), msg) {
-				return errors.New("проверьте ключ SSH и known_hosts")
+	items, _ := os.ReadDir(dir)
+	for _, item := range items {
+		if accountID.MatchString(item.Name()) {
+			if st, err := item.Info(); err == nil && time.Since(st.ModTime()) > 10*time.Minute {
+				os.Remove(filepath.Join(dir, item.Name()))
 			}
 		}
-		return offline
 	}
-	return errors.New("ошибка записи на Kindle")
+	id := rand.Text()
+	verifier, e := stk.NewVerifier()
+	if e != nil {
+		return nil, e
+	}
+	if e = os.WriteFile(filepath.Join(dir, id), []byte(verifier), 0600); e != nil {
+		return nil, e
+	}
+	return Params{"login": id, "url": stk.SignInURL(verifier)}, nil
 }
-
-func kindleSSH(ctx context.Context, d Device, timeout int, command string) *exec.Cmd {
-	program := "ssh"
-	if _, err := os.Stat("/usr/libexec/ssh-openssh"); err == nil {
-		program = "/usr/libexec/ssh-openssh"
+func completeLogin(ctx context.Context, dir, pending, id, redirect string, h *http.Client) (string, error) {
+	expired := errors.New("Ссылка устарела. Начните вход в Amazon заново")
+	if !accountID.MatchString(id) {
+		return "", expired
 	}
-	return exec.CommandContext(ctx, program, "-F", "/dev/null", "-T", "-oBatchMode=yes", "-oIdentitiesOnly=yes", "-oStrictHostKeyChecking=yes", "-oConnectTimeout="+strconv.Itoa(timeout), "-oServerAliveInterval=15", "-oServerAliveCountMax=2", "-oGlobalKnownHostsFile=/dev/null", "-oUserKnownHostsFile="+d.Known, "-p", strconv.Itoa(d.Port), "-i", d.Key, d.User+"@"+d.Host, command)
+	redirect = strings.TrimSpace(redirect)
+	u, e := url.Parse(redirect)
+	if e != nil || u.Scheme != "https" || u.Host != "www.amazon.com" || u.User != nil || strings.TrimSuffix(u.Path, "/") != "/gp/sendtokindle" {
+		return "", errors.New("Скопируйте полный адрес страницы Amazon после входа")
+	}
+	code, e := stk.AuthorizationCode(redirect)
+	if e != nil {
+		return "", errors.New("В адресе нет кода Amazon. Завершите вход и скопируйте адрес целиком")
+	}
+	path := filepath.Join(pending, id)
+	st, e := os.Stat(path)
+	if e != nil || time.Since(st.ModTime()) > 10*time.Minute {
+		return "", expired
+	}
+	verifier, e := os.ReadFile(path)
+	if e != nil || os.Remove(path) != nil {
+		return "", expired
+	}
+	if e = os.MkdirAll(dir, 0700); e != nil {
+		return "", e
+	}
+	client, e := stk.Register(ctx, code, string(verifier), stk.WithDeviceName("KindleDeliveryBot"), stk.WithHTTPClient(h))
+	if e != nil {
+		return "", errors.New("Amazon не подтвердил привязку. Проверьте время и сеть NanoPi, затем начните вход заново")
+	}
+	file, e := os.CreateTemp(dir, ".registration-")
+	if e != nil {
+		return "", e
+	}
+	defer os.Remove(file.Name())
+	e = client.Marshal(file)
+	if ce := file.Close(); ce != nil || e != nil {
+		return "", errors.New("Не удалось записать привязку Amazon")
+	}
+	account := rand.Text()
+	if e = os.Rename(file.Name(), filepath.Join(dir, account+".json")); e != nil {
+		return "", e
+	}
+	return account, nil
+}
+func accounts(dir string) []string {
+	files, _ := os.ReadDir(dir)
+	list := []string{}
+	for _, f := range files {
+		if id, ok := strings.CutSuffix(f.Name(), ".json"); ok && accountID.MatchString(id) && f.Type().IsRegular() {
+			list = append(list, id)
+		}
+	}
+	return list
+}
+func amazonSetup(ctx context.Context, file, action string, p setupRequest) (Params, error) {
+	dir := filepath.Join(filepath.Dir(file), "amazon")
+	pending := filepath.Join(dir, ".logins")
+	switch action {
+	case "login":
+		return loginStart(pending)
+	case "link":
+		id, e := completeLogin(ctx, dir, pending, p.ID, p.URL, amazonHTTP())
+		if e != nil {
+			return nil, e
+		}
+		return Params{"account": id}, nil
+	case "forget":
+		if !accountID.MatchString(p.ID) {
+			return nil, errors.New("Неизвестный аккаунт")
+		}
+		if e := os.Remove(filepath.Join(dir, p.ID+".json")); e != nil {
+			return nil, errors.New("Привязка не найдена")
+		}
+		return Params{"success": true}, nil
+	case "devices":
+		client, e := loadAccount(dir, p.ID)
+		if e != nil {
+			return nil, e
+		}
+		devices, e := client.Devices(ctx)
+		if e != nil {
+			return nil, errors.New("Не удалось получить устройства. Проверьте сеть и авторизацию Amazon")
+		}
+		targets := map[string]Dest{}
+		for _, device := range devices {
+			if device.Serial != "" {
+				targets[targetID(p.ID, device.Serial)] = Dest{p.ID, device.Serial, device.Name}
+			}
+		}
+		return Params{"targets": targets}, nil
+	}
+	return nil, errors.New("Неизвестное действие Amazon")
 }

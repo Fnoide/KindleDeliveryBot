@@ -22,12 +22,6 @@ func luciFile(t *testing.T) string {
 	c.Users = []int64{9999999999}
 	c.Root = dir
 	c.ToolDir = dir
-	d := c.Devices["pw12"]
-	d.Key = file
-	d.Known = file
-	c.Devices["pw12"] = d
-	c.SMTP.Password = "PrivatePassword"
-	c.SMTP.Host = "smtp.test.net"
 	data, e = json.Marshal(c)
 	must(t, e)
 	must(t, os.WriteFile(file, data, 0600))
@@ -84,17 +78,16 @@ func TestLuCIContract(t *testing.T) {
 func TestLuCISave(t *testing.T) {
 	file := luciFile(t)
 	current := rpcTest(t, file, "get", rpcRequest{})
-	if current["has_token"] != true || current["has_password"] != true {
+	if current["has_token"] != true {
 		t.Fatal(current)
 	}
 	c, e := parseConfig([]byte(current["settings"].(string)))
 	must(t, e)
-	if c.Token != "" || c.SMTP.Password != "" {
+	if c.Token != "" {
 		t.Fatal("secrets visible")
 	}
 	c.ToolDir = "/tmp/forbidden"
 	c.Workers = 2
-	c.Devices["pw12"].Folders["more"] = Folder{Reader: "ko", Path: "/mnt/us/Детективы"}
 	raw, e := json.Marshal(c)
 	must(t, e)
 	req := rpcRequest{Settings: string(raw), Revision: current["revision"].(string)}
@@ -102,9 +95,9 @@ func TestLuCISave(t *testing.T) {
 	if saved["error"] != nil {
 		t.Fatal(saved)
 	}
-	got, e := loadConfig(file)
+	got, e := readConfig(file, true)
 	must(t, e)
-	if got.ToolDir != filepath.Dir(file) || got.SMTP.Password != "PrivatePassword" || got.Token != "42:SecretToken" || got.Workers != 2 || got.Users[0] != 9999999999 || got.Devices["pw12"].Folders["more"].Reader != "ko" {
+	if got.ToolDir != filepath.Dir(file) || got.Token != "42:SecretToken" || got.Workers != 2 || got.Users[0] != 9999999999 {
 		t.Fatal("round trip failed")
 	}
 	st, e := os.Stat(file)
@@ -115,16 +108,16 @@ func TestLuCISave(t *testing.T) {
 	if rpcTest(t, file, "save", req)["error"] == nil {
 		t.Fatal("stale edit accepted")
 	}
-	c.SMTP.Password = "NewSecret"
+
 	c.Token = "123:NewSecret"
 	raw, e = json.Marshal(c)
 	must(t, e)
 	if r := rpcTest(t, file, "save", rpcRequest{Settings: string(raw), Revision: saved["revision"].(string)}); r["error"] != nil {
 		t.Fatal(r)
 	}
-	got, e = loadConfig(file)
+	got, e = readConfig(file, true)
 	must(t, e)
-	if got.Token != "123:NewSecret" || got.SMTP.Password != "NewSecret" {
+	if got.Token != "123:NewSecret" {
 		t.Fatal("secret change failed")
 	}
 }
@@ -134,10 +127,8 @@ func TestLuCIRejectInvalid(t *testing.T) {
 	must(t, e)
 	current := rpcTest(t, file, "get", rpcRequest{})
 	for _, modify := range []func(*Config){
-		func(c *Config) { c.SMTP.Host = "another.test.net" },
 		func(c *Config) { c.Nice = 21 },
-		func(c *Config) { c.Devices = nil; c.SMTP = nil },
-		func(c *Config) { c.Devices["pw12"].Folders["x"] = Folder{Path: "/mnt/us/../../etc", Reader: "stock"} },
+		func(c *Config) { c.Targets = map[string]Dest{"bad": {Account: "../file"}} },
 		func(c *Config) { c.Image = "--privileged" },
 	} {
 		c, e := parseConfig([]byte(current["settings"].(string)))

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -33,7 +34,6 @@ type Prefs struct {
 	Favorites map[string]Choice `json:"favorites"`
 	Choice    Choice            `json:"choice"`
 	Nonce     string            `json:"nonce"`
-	Enter     bool              `json:"email_input"`
 }
 type Job struct {
 	ID, UID                            int64
@@ -61,8 +61,8 @@ func openStore(c Config) (*Store, error) {
 }
 func (s *Store) folder(id int64) string { return filepath.Join(s.dir, strconv.FormatInt(id, 10)) }
 func (s *Store) recover() error {
-	_, e := s.Exec(`UPDATE jobs SET state='failed',error='Прервано. Проверьте почту перед повтором.' WHERE state='busy' AND coalesce(json_extract(dest,'$.email'),'')!='';
- UPDATE jobs SET state='pending' WHERE state='busy';`)
+	_, e := s.Exec(`UPDATE jobs SET state='failed',error='Старая доставка отключена. Отправьте файл заново через /start.' WHERE state IN ('busy','pending') AND coalesce(json_extract(dest,'$.account'),'')='';
+ UPDATE jobs SET state='failed',error='Отправка прервана. Проверьте библиотеку Amazon перед повтором.' WHERE state='busy';`)
 	if e != nil {
 		return e
 	}
@@ -72,7 +72,7 @@ func (s *Store) recover() error {
 	}
 	for _, f := range files {
 		p := filepath.Join(s.dir, f.Name())
-		if f.Name() == ".upload" {
+		if f.Name() == ".upload" || strings.HasPrefix(f.Name(), ".upload-") {
 			os.Remove(p)
 			continue
 		}
@@ -104,6 +104,15 @@ func (s *Store) prefs(uid int64) (Prefs, error) {
 	} else if e == sql.ErrNoRows {
 		e = nil
 	}
+	if p.Choice.Target == "" {
+		p.Choice = Choice{}
+		p.Nonce = ""
+	}
+	for k, v := range p.Favorites {
+		if v.Target == "" {
+			delete(p.Favorites, k)
+		}
+	}
 	if p.Favorites == nil {
 		p.Favorites = map[string]Choice{}
 	}
@@ -118,7 +127,7 @@ func (s *Store) save(uid int64, p Prefs) error {
 	return e
 }
 
-// Only the update loop writes uploads. Hold the DB lock only during publication.
+// Stage Telegram downloads before acquiring the queue write lock.
 func (s *Store) enqueue(uid, event int64, x Choice, name string, size int64, copyFile func(io.Writer) error) (int64, error) {
 	var id, used int64
 	e := s.QueryRow("SELECT id FROM jobs WHERE event=?", event).Scan(&id)
@@ -136,9 +145,12 @@ func (s *Store) enqueue(uid, event int64, x Choice, name string, size int64, cop
 	if e != nil {
 		return 0, e
 	}
-	output, e := plan(name, d.Reader, x.Mode)
+	output, e := plan(name, x.Mode)
 	if e != nil {
 		return 0, e
+	}
+	if output == name && size > amazonLimit {
+		return 0, errTooBig
 	}
 	if size <= 0 || size > s.cfg.Max*mib {
 		return 0, errors.New("пустой файл или превышен max_local_mb")
@@ -149,7 +161,7 @@ func (s *Store) enqueue(uid, event int64, x Choice, name string, size int64, cop
 	if used+size > s.cfg.Queue*mib || freeSpace(s.dir) < size+64*mib {
 		return 0, errors.New("мало места в очереди, проверьте /queue")
 	}
-	tmp := filepath.Join(s.dir, ".upload")
+	tmp := filepath.Join(s.dir, ".upload-"+nonce())
 	f, e := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if e != nil {
 		return 0, e
@@ -170,19 +182,29 @@ func (s *Store) enqueue(uid, event int64, x Choice, name string, size int64, cop
 	if w.left != 0 {
 		return 0, errors.New("файл загружен не полностью")
 	}
+	return s.publish(uid, event, d, x.Mode, name, output, size, tmp)
+}
+func (s *Store) publish(uid int64, event any, d Dest, mode, name, output string, size int64, tmp string) (int64, error) {
 	tx, e := s.Begin()
 	if e != nil {
 		return 0, e
 	}
 	defer tx.Rollback()
 	raw, _ := json.Marshal(d)
-	res, e := tx.Exec("INSERT INTO jobs(uid,event,dest,mode,source,output,size,created) VALUES(?,?,?,?,?,?,?,?)", uid, event, string(raw), x.Mode, name, output, size, time.Now().Unix())
+	res, e := tx.Exec("INSERT INTO jobs(uid,event,dest,mode,source,output,size,created) VALUES(?,?,?,?,?,?,?,?)", uid, event, string(raw), mode, name, output, size, time.Now().Unix())
 	if e != nil {
 		return 0, e
 	}
-	id, e = res.LastInsertId()
+	id, e := res.LastInsertId()
 	if e != nil {
 		return 0, e
+	}
+	var total int64
+	if e = tx.QueryRow("SELECT sum(size) FROM jobs WHERE state IN ('pending','busy','failed')").Scan(&total); e != nil {
+		return 0, e
+	}
+	if total > s.cfg.Queue*mib {
+		return 0, errors.New("Очередь заполнена, проверьте /queue")
 	}
 	folder := s.folder(id)
 	if e = os.Mkdir(folder, 0700); e != nil {
@@ -231,6 +253,11 @@ func (s *Store) change(uid, id int64, cancel bool) error {
 	state := "pending"
 	if cancel {
 		state = "cancelled"
+	} else {
+		j, e := readJob(s.QueryRow("SELECT "+columns+" FROM jobs WHERE uid=? AND id=?", uid, id))
+		if e != nil || !s.cfg.enabled(j.Dest) {
+			return errors.New("Маршрут отключён. Отправьте файл заново через /start")
+		}
 	}
 	r, e := s.Exec("UPDATE jobs SET state=?,attempts=0,due=0,error='' WHERE uid=? AND id=? AND state IN ('pending','failed')", state, uid, id)
 	if e != nil {
@@ -246,7 +273,7 @@ func (s *Store) change(uid, id int64, cancel bool) error {
 }
 func (s *Store) finish(j Job, state, msg string, delay int) error {
 	_, e := s.Exec("UPDATE jobs SET state=?,error=?,due=? WHERE id=?", state, msg, time.Now().Unix()+int64(delay), j.ID)
-	if e == nil && (state == "done" || state == "sent") {
+	if e == nil && (state == "accepted" || state == "done") {
 		e = os.RemoveAll(s.folder(j.ID))
 	}
 	return e

@@ -2,6 +2,7 @@
 'require view';
 'require rpc';
 'require ui';
+'require request';
 
 function method(name, params) {
 	return rpc.declare({ object: 'kindlebot', method: name, params: params || [], reject: true });
@@ -66,302 +67,239 @@ function integer(parent, label, val, min, max) {
 	return input;
 }
 
-function select(parent, label, val, options) {
-	const el = E('select', { 'class': 'cbi-input-select' },
-		options.map(function(o) { return E('option', { 'value': o[0] }, o[1]); }));
-	el.value = val;
-	return field(parent, label, el);
-}
-
-function toggle(parent, label, enabled, group, hint) {
-	const check = field(parent, label, E('input', { 'type': 'checkbox' }), hint);
-	check.checked = enabled;
-	function show() { group.hidden = !check.checked; group.disabled = !check.checked; }
-	check.addEventListener('change', show);
-	show();
-	parent.appendChild(group);
-	return check;
-}
-
-function list(input) {
-	return input.value.trim().split(/[,;\s]+/).filter(Boolean);
-}
-
-function keyed(items, label) {
-	const out = Object.create(null);
-	items.forEach(function(item) {
-		const key = item.key.value.trim();
-		if (!/^[a-zA-Z0-9_-]{1,20}$/.test(key) || key in out)
-			throw new Error(label + ' — нужен уникальный ID до 20 символов из букв A–Z, цифр, _ и -');
-		out[key] = item.read();
+function choice(parent, label, options) {
+	const input = E('select', { 'class': 'cbi-input-select' });
+	options.forEach(function(pair) {
+		const item = E('option', { 'value': pair[0] });
+		item.textContent = pair[1];
+		input.appendChild(item);
 	});
-	return out;
+	return field(parent, label, input);
 }
 
-function editor(container, items, title, fill) {
-	const block = E('div', { 'class': 'kdb-editor' });
-	const header = E('div', { 'class': 'kdb-bar' }, [E('strong', {}, title)]);
-	block.appendChild(header);
-	const item = fill(block);
-	items.push(item);
-	header.appendChild(button('Удалить', function() {
-		items.splice(items.indexOf(item), 1);
-		block.remove();
-	}, 'cbi-button-remove'));
-	container.appendChild(block);
+function call(action, payload) {
+	return setup(action, JSON.stringify(payload || {})).then(checked);
 }
 
-function pairingPanel(block, key, host, port, user, identity, known) {
-	const dir = '/etc/kindlebot/keys/';
-	const box = E('div', { 'class': 'kdb-setup' });
-	const actions = E('div', { 'class': 'kdb-bar' });
-	const status = E('p', { 'role': 'status', 'class': 'kdb-health' });
-	const pub = E('textarea', { 'readonly': 'readonly', 'rows': '3', 'aria-label': 'Публичный ключ NanoPi' });
-	pub.hidden = true;
-	pub.addEventListener('click', function() { pub.select(); });
-	const info = E('p', {}, '1. Подготовьте ключ. Скопируйте строку целиком в authorized_keys SSH-сервера Kindle. В KOReader путь обычно settings/SSH/authorized_keys. Сохраните прежние строки.');
-	const help = E('p', {}, '2. Включите Wi-Fi и SSH на ридере. Укажите его адрес и порт выше. Подключите Kindle и проверьте соединение.');
-	let generation = 0, last = key.value.trim();
-	function reset() {
-		generation++;
-		if (identity.value === dir + last) identity.value = dir + key.value.trim();
-		last = key.value.trim();
-		status.textContent = '';
-		pub.hidden = true;
-	}
-	[key, host, port, user, identity, known].forEach(function(input) { input.addEventListener('input', reset); });
-	function run(action) {
-		const params = { id: key.value.trim(), host: host.value.trim(), port: Number(port.value), user: user.value.trim() };
-		if (identity.value.trim() !== dir + params.id || known.value.trim() !== dir + 'known_hosts')
-			throw new Error('Для мастера нужны стандартные пути ' + dir + params.id + ' и ' + dir + 'known_hosts. Для своих файлов настройте SSH вручную.');
-		const current = ++generation;
-		function call(name) { return setup(name, JSON.stringify(params)).then(checked); }
-		status.textContent = action === 'key' ? 'Подготовка ключа…' : 'Подключение к Kindle…';
-		return call(action).then(function(r) {
-			if (generation !== current) return;
-			if (action === 'key') {
-				pub.value = r.public_key;
-				pub.hidden = false;
-				pub.focus(); pub.select();
-				status.textContent = 'Публичный ключ готов. Если он уже добавлен на Kindle, повторно копировать его не нужно.';
-				return;
-			}
-			if (action === 'test') {
-				status.textContent = 'Соединение работает. Вход по ключу, доступ к памяти Kindle и sha256sum проверены. Сохраните настройки.';
-				return;
-			}
-			const details = params.host + ':' + params.port + ' · ' + r.algorithm + '\n' + r.fingerprint;
-			if (r.trusted) {
-				status.textContent = 'Ключ уже подтверждён. Проверьте соединение.\n' + details;
-				return;
-			}
-			status.textContent = details;
-			if (!window.confirm('Сверьте отпечаток SSH-сервера с отпечатком на самом Kindle или из другого доверенного источника.\n\n' + details + '\n\nОтпечаток совпадает? Сохранить ключ ридера?')) {
-				status.textContent = 'Ключ не сохранён.\n' + details;
-				return;
-			}
-			params.fingerprint = r.fingerprint;
-			return call('trust').then(function() {
-				if (generation === current) status.textContent = 'Ключ Kindle сохранён. Нажмите «Проверить соединение».\n' + details;
-			});
-		}).catch(function(e) {
-			if (generation === current) status.textContent = e.message;
-		});
-	}
-	actions.appendChild(button('Подготовить ключ', function() { return run('key'); }, 'cbi-button-action'));
-	actions.appendChild(button('Подключить Kindle', function() { return run('probe'); }, 'cbi-button-positive'));
-	actions.appendChild(button('Проверить соединение', function() { return run('test'); }));
-	box.append(info, pub, help, actions, status);
-	block.appendChild(box);
-}
-
-function deviceForm(container, devices, id, d) {
-	editor(container, devices, 'Устройство Kindle', function(block) {
-		const key = text(block, 'ID устройства', id, 'Сохраняйте ID неизменным для избранного и очереди.');
-		const label = text(block, 'Название в боте', d.label);
-		const host = text(block, 'IP или имя хоста', d.host);
-		const port = integer(block, 'Порт SSH', d.port || 2222, 1, 65535);
-		const user = text(block, 'Пользователь SSH', d.user || 'root');
-		const identity = text(block, 'Путь к приватному ключу', d.key || '/etc/kindlebot/keys/' + id);
-		const known = text(block, 'Файл known_hosts', d.known_hosts || '/etc/kindlebot/keys/known_hosts',
-			'Настройки можно сохранить до подключения. Для запуска службы нужны ключ и known_hosts.');
-		pairingPanel(block, key, host, port, user, identity, known);
-		const folders = [], area = E('div');
-		function addFolder(fid, folder) {
-			editor(area, folders, 'Папка', function(row) {
-				const fkey = text(row, 'ID папки', fid);
-				const path = text(row, 'Путь на ридере', folder.path, 'Например, /mnt/us/documents/Books');
-				const reader = select(row, 'Читалка', folder.reader, [['stock', 'Kindle'], ['ko', 'KOReader']]);
-				return { key: fkey, read: function() { return { path: path.value.trim(), reader: reader.value }; } };
-			});
+function upload(file, path, bar) {
+	const data = new FormData();
+	data.append('sessionid', L.env.sessionid);
+	data.append('filename', path);
+	data.append('filedata', file);
+	return request.post(L.env.cgi_base + '/cgi-upload', data, {
+		timeout: 0,
+		progress: function(ev) {
+			if (ev.lengthComputable) bar.value = ev.loaded / ev.total;
 		}
-		Object.keys(d.folders || {}).forEach(function(k) { addFolder(k, d.folders[k]); });
-		block.appendChild(area);
-		block.appendChild(button('Добавить папку', function() { addFolder('', {path: '/mnt/us/Books', reader: 'ko'}); }, 'cbi-button-add'));
-		return { key: key, read: function() {
-			if (!folders.length) throw new Error('Добавьте хотя бы одну папку для каждого Kindle.');
-			return { label: label.value.trim(), host: host.value.trim(), port: Number(port.value),
-				user: user.value.trim(), key: identity.value.trim(), known_hosts: known.value.trim(),
-				folders: keyed(folders, 'Папка') };
-		} };
+	}).then(function(res) {
+		const reply = res.json();
+		if (!res.ok || !reply || reply.failure || (reply.size != null && Number(reply.size) !== file.size))
+			throw new Error('Загрузка прервана. Проверьте права администратора LuCI и свободное место.');
 	});
 }
 
 return view.extend({
 	load: function() { return Promise.all([getConfig(), getStatus()]); },
 	render: function(data) {
-		let state = checked(data[0]);
-		const cfg = JSON.parse(state.settings), smtp = cfg.smtp || {};
+		let state = checked(data[0]), current = checked(data[1]);
+		const cfg = JSON.parse(state.settings);
 		const writable = typeof L.hasViewPermission !== 'function' || !!L.hasViewPermission();
-		const root = E('div', { 'class': 'kdb-view' }, [
-			E('style', {}, '.kdb-view [hidden]{display:none!important}.kdb-view fieldset{margin:0;padding:0;border:0;min-width:0}.kdb-view .kdb-bar{display:flex;flex-wrap:wrap;align-items:center;gap:.55rem;margin:.75rem 0}.kdb-view .kdb-editor{padding:0 1rem 1rem;border-inline-start:3px solid #71869b;margin:.9rem 0}.kdb-view .kdb-field{display:block}.kdb-view .cbi-value-description{display:block;margin-top:.3rem}.kdb-view .kdb-field input:not([type=checkbox]){width:26rem;max-width:100%}.kdb-view .kdb-health{white-space:pre-line;line-height:1.6}.kdb-view .kdb-editor strong{margin-inline-end:auto}'),
-			E('style', {}, '.kdb-setup{border:1px solid #8094aa66;border-radius:.4rem;padding:.8rem;margin:1rem 0}.kdb-setup textarea{width:100%;font-family:monospace}.kdb-setup p{margin:.5rem 0;overflow-wrap:anywhere}'),
+		const root = E('div', { 'class': 'kdb' }, [
+			E('style', {}, '.kdb{max-width:62rem;margin:auto}.kdb [hidden]{display:none!important}.kdb .bar{display:flex;align-items:center;gap:.65rem;flex-wrap:wrap;margin:.8rem 0}.kdb .status{margin-right:auto}.kdb .cbi-section{padding:1.2rem;margin:.9rem 0;border:1px solid #8799ac55;border-radius:.65rem}.kdb .kdb-field{display:block;margin:.7rem 0}.kdb input:not([type=checkbox]),.kdb select{width:26rem;max-width:100%;box-sizing:border-box}.kdb .cbi-value-description{display:block;margin-top:.25rem}.kdb summary{cursor:pointer;font-weight:600}.kdb .device{display:flex;align-items:center;gap:.65rem;margin:.6rem 0;flex-wrap:wrap}.kdb .device label{overflow-wrap:anywhere;flex:1;min-width:8rem}.kdb .device input[type=text]{width:17rem}.kdb .hint{line-height:1.55;white-space:pre-line;overflow-wrap:anywhere}.kdb progress{width:100%}.kdb h3{margin:0 0 .6rem}.kdb .account{padding:.75rem 0;border-top:1px solid #8799ac55}.kdb fieldset{margin:0;padding:0;border:0;min-width:0}'),
 			E('h2', {}, 'KindleDeliveryBot')
 		]);
-		const service = section('Служба');
-		const health = E('div', { 'class': 'kdb-health', 'role': 'status' });
-		const controls = E('div', { 'class': 'kdb-bar' });
-		function display(s) {
-			checked(s);
-			health.textContent = (s.running ? '● Запущена' : '○ Остановлена') +
-				'   ·   Автозапуск ' + (s.enabled ? 'включён' : 'выключен') +
-				'\n' + s.system + (s.free == null ? '' : '\nСвободно на диске — ' + s.free + ' МиБ');
-			controls.replaceChildren();
-			if (writable) {
-				function action(title, name) {
-					controls.appendChild(button(title, function() {
-						return control(name).then(checked).then(function() {
-							return new Promise(function(done) { window.setTimeout(done, 900); });
-						}).then(refresh);
-					}, 'cbi-button-action'));
-				}
-				if (s.running) { action('Перезапустить', 'restart'); action('Остановить', 'stop'); }
-				else action('Запустить', 'start');
-				action(s.enabled ? 'Выключить автозапуск' : 'Включить автозапуск', s.enabled ? 'disable' : 'enable');
+		function bar() { return E('div', { 'class': 'bar' }, Array.from(arguments)); }
+		function note(msg) { return E('p', { 'class': 'hint', 'role': 'status' }, msg || ''); }
+		const health = E('strong', { 'class': 'status' });
+		const commands = bar();
+		const uploadPage = E('fieldset'), configPage = E('fieldset');
+		configPage.disabled = !writable;
+		const sendTab = button('Отправить книгу', function() { tab(false); });
+		const configTab = button('Настройка', function() { tab(true); });
+		function tab(settings) {
+			uploadPage.hidden = settings; configPage.hidden = !settings;
+			sendTab.classList.toggle('cbi-button-positive', !settings);
+			configTab.classList.toggle('cbi-button-positive', settings);
+		}
+		root.append(bar(health, button('Обновить статус', refresh)), bar(sendTab, configTab), uploadPage, configPage);
+		const send = section('Отправить через Amazon');
+		const blocked = note('Завершите настройку и запустите службу, чтобы отправлять книги.');
+		const saved = cfg.targets || {};
+		const target = choice(send, 'Получатель', Object.keys(saved).map(function(id) { return [id, saved[id].label]; }));
+		const format = choice(send, 'Обработка', [['auto','Авто'],['manga','Манга · PDF справа налево'],['epub','Преобразовать в EPUB'],['keep','Без конвертации на NanoPi']]);
+		const file = field(send, 'Книга или том', E('input', { 'type': 'file' }),
+			'До ' + cfg.max_local_mb + ' МиБ на входе. Готовая книга для Amazon — до 200 МБ.');
+		const progress = E('progress', { 'max': '1' });
+		progress.hidden = true;
+		const feedback = note();
+		async function sendFile() {
+			const f = file.files[0];
+			if (!f || !target.value) throw new Error('Выберите файл и Kindle.');
+			const params = { choice: { target: target.value, mode: format.value }, size: f.size, name: f.name };
+			const task = await call('prepare', params);
+			params.id = task.id;
+			progress.hidden = false; progress.value = 0;
+			file.disabled = target.disabled = format.disabled = true;
+			feedback.textContent = 'Загрузка на NanoPi…';
+			try {
+				await upload(f, task.path, progress);
+				feedback.textContent = 'Добавление в очередь…';
+				const result = await call('upload', params);
+				feedback.textContent = 'Задание №' + result.job + ' в очереди. Результат придёт первому пользователю Telegram из настроек. История доступна по /queue.';
+				file.value = '';
+			} catch (e) {
+				call('discard', params).catch(function() {});
+				feedback.textContent = 'Не удалось подтвердить добавление. Перед повтором проверьте /queue.';
+				throw e;
+			} finally {
+				progress.hidden = true;
+				file.disabled = target.disabled = format.disabled = false;
 			}
-			controls.appendChild(button('Обновить статус', refresh));
+		}
+		send.append(note('Авто сохраняет EPUB и PDF. Архивы CBZ, CBR и CB7 превращаются в PDF. Для чтения разворотов справа налево выберите «Манга». Книга попадёт в облачную библиотеку Amazon.'),
+			bar(button('Отправить', sendFile, 'cbi-button-apply')), progress, feedback);
+		uploadPage.append(blocked, send);
+		const telegram = section('1. Telegram');
+		const token = text(telegram, 'Токен от BotFather', '', 'Сохранённый токен можно оставить без изменений.', 'password');
+		token.placeholder = state.has_token ? 'Токен сохранён' : 'Вставьте токен';
+		const users = text(telegram, 'Ваш Telegram ID', (cfg.allowed_users || []).filter(Boolean).join(', '),
+			'Несколько ID через запятую. Каждый из них сможет отправлять книги на все выбранные устройства.');
+		const amazon = section('2. Аккаунт Amazon');
+		amazon.appendChild(note('Войдите на сайте Amazon. Бот зарегистрирует клиент Send to Kindle и сохранит ключ доступа на NanoPi. Интеграция неофициальная. Пароль вводите только на сайте Amazon.'));
+		const accounts = E('div'), signIn = E('div');
+		const selections = new Map(), accountBoxes = new Map();
+		function showAccount(id) {
+			const box = E('div', { 'class': 'account' });
+			const heading = E('strong');
+			heading.textContent = 'Amazon · ' + id.slice(-6);
+			const list = E('div'), hint = note();
+			const rows = new Map();
+			function addDevice(key, device, selected) {
+				const check = E('input', { 'type':'checkbox' });
+				check.checked = selected;
+				const label = E('label', {}, [check, document.createTextNode(' ' + device.label)]);
+				const name = E('input', { 'type':'text', 'class':'cbi-input-text', 'maxlength':'60', 'aria-label':'Название Kindle в боте' });
+				name.value = device.label;
+				const item = { check: check, device: device, name: name };
+				selections.set(key, item); rows.set(key, item);
+				list.appendChild(E('div', { 'class':'device' }, [label, name]));
+			}
+			Object.keys(saved).forEach(function(key) {
+				if (saved[key].account === id) addDevice(key, saved[key], true);
+			});
+			async function devices() {
+				hint.textContent = 'Запрашиваем список у Amazon…';
+				try {
+					const reply = await call('devices', { id: id });
+					const keys = Object.keys(reply.targets || {});
+					const previous = new Map(rows);
+					rows.forEach(function(_, k) { selections.delete(k); });
+					rows.clear(); list.replaceChildren();
+					keys.forEach(function(key) {
+						const old = previous.get(key);
+						const device = reply.targets[key];
+						if (old) device.label = old.name.value;
+						addDevice(key, device, old ? old.check.checked : keys.length === 1 && !previous.size);
+					});
+					hint.textContent = keys.length ? 'Отметьте нужные устройства. Справа можно изменить название в боте.' : 'Amazon не вернул устройства. Проверьте регистрацию Kindle в этом аккаунте.';
+				} catch (e) { hint.textContent = e.message; }
+			}
+			const forget = button('Отключить', async function() {
+				if (!window.confirm('Удалить ключ этого аккаунта с NanoPi? Для отзыва доступа в Amazon удалите регистрацию клиента на сайте Amazon.')) return;
+				await call('forget', { id: id });
+				rows.forEach(function(_, k) { selections.delete(k); });
+				box.remove(); accountBoxes.delete(id);
+				notify('Привязка удалена. Сохраните изменения и перезапустите службу.', 'info');
+			});
+			if (!rows.size) hint.textContent = 'Нажмите «Показать устройства» и выберите Kindle.';
+			box.append(bar(heading, button('Показать устройства', devices), forget), hint, list);
+			accounts.appendChild(box); accountBoxes.set(id, box);
+			return devices;
+		}
+		(Array.isArray(state.accounts) ? state.accounts : []).forEach(showAccount);
+		const begin = button('Подключить Amazon', async function() {
+			if (window.location.protocol !== 'https:') throw new Error('Откройте LuCI по HTTPS для привязки Amazon.');
+			const login = await call('login');
+			const link = E('a', { 'href':login.url, 'target':'_blank', 'rel':'noopener noreferrer', 'class':'btn cbi-button' }, 'Открыть Amazon ↗');
+			signIn.replaceChildren(bar(link), note('После входа скопируйте весь адрес новой страницы из адресной строки браузера. Вернитесь сюда и вставьте его в течение 10 минут. Адрес секретный, не отправляйте его в чат.'));
+			const url = text(signIn, 'Адрес после входа', '', '', 'password');
+			signIn.appendChild(bar(button('Завершить привязку', async function() {
+				if (!url.value.trim()) throw new Error('Вставьте адрес страницы после входа.');
+				const req = { id:login.login, url:url.value.trim() };
+				url.value = '';
+				const reply = await call('link', req);
+				signIn.replaceChildren();
+				await showAccount(reply.account)();
+			}, 'cbi-button-positive'), button('Отмена', function() { signIn.replaceChildren(); })));
+		}, 'cbi-button-action');
+		amazon.append(accounts, bar(begin), signIn);
+		const storage = section('3. Хранилище');
+		const dir = text(storage, 'Папка на NanoPi', state.suggested || cfg.data_dir, 'Предложенная папка создаётся при сохранении. При смене пути очередь не переносится.');
+		const drives = bar();
+		(Array.isArray(state.storage) ? state.storage : []).forEach(function(opt) {
+			const b = button('', function() { dir.value = opt.path; });
+			b.textContent = (opt.path === '/opt/kindlebot/data' ? 'Системный раздел' : opt.path) + ' · свободно ' + opt.free + ' МиБ';
+			drives.appendChild(b);
+		});
+		storage.appendChild(drives);
+		const extra = E('details', { 'class':'cbi-section' }, [E('summary', {}, 'Дополнительно')]);
+		const local = text(extra, 'Каталог локального Bot API', cfg.local_api_dir, 'Для обычного Telegram оставьте пустым. Для файлов свыше 20 МБ используйте вкладку «Отправить книгу».');
+		const max = integer(extra, 'Исходник, МиБ', cfg.max_local_mb, 1, 4096);
+		const queue = integer(extra, 'Очередь, МиБ', cfg.max_queue_mb, 1, 1048576);
+		const workers = integer(extra, 'Обработчики', cfg.workers, 1, 4);
+		const nice = integer(extra, 'Приоритет nice', cfg.nice, 0, 19);
+		const timeout = integer(extra, 'Конвертация, секунд', cfg.conversion_timeout_sec, 10, 86400);
+		const image = text(extra, 'Образ Calibre', cfg.converter_image, 'Оставьте пустым, если не используете Docker.');
+		const memory = text(extra, 'Память Calibre', cfg.converter_memory);
+		async function save(apply) {
+			const invalid = extra.querySelector('input:invalid');
+			if (invalid) { extra.open = true; invalid.reportValidity(); return; }
+			const ids = users.value.trim().split(/[,;\s]+/);
+			if (ids.some(function(v) { return !/^[1-9]\d*$/.test(v) || !Number.isSafeInteger(Number(v)); }))
+				throw new Error('Введите числовой Telegram ID.');
+			const targets = {};
+			selections.forEach(function(row, key) {
+				if (row.check.checked) targets[key] = { account:row.device.account, serial:row.device.serial, label:row.name.value.trim() };
+			});
+			if (apply && !Object.keys(targets).length) throw new Error('Подключите Amazon и отметьте хотя бы один Kindle.');
+			const conf = Object.assign({}, cfg, { targets:targets, telegram_token:token.value.trim(), allowed_users:ids.map(Number),
+				local_api_dir:local.value.trim(), data_dir:dir.value.trim(), max_local_mb:Number(max.value), max_queue_mb:Number(queue.value),
+				workers:Number(workers.value), nice:Number(nice.value), conversion_timeout_sec:Number(timeout.value),
+				converter_image:image.value.trim(), converter_memory:memory.value.trim() });
+			state = checked(await saveConfig(JSON.stringify(conf), state.revision));
+			token.value = ''; token.placeholder = 'Токен сохранён';
+			if (apply) checked(await control('restart'));
+			notify(apply ? 'Настройки сохранены. Служба запускается.' : 'Сохранено. Для применения перезапустите службу.', 'info');
+			window.setTimeout(function() { window.location.reload(); }, 1200);
+		}
+		configPage.append(telegram, amazon, storage, extra, bar(button('Сохранить и запустить', function() { return save(true); }, 'cbi-button-apply'),
+			button('Сохранить', function() { return save(false); })));
+		const service = E('details', { 'class':'cbi-section' }, [E('summary', {}, 'Управление службой'), commands]);
+		const system = note();
+		service.appendChild(system);
+		root.appendChild(service);
+		function display(s) {
+			current = checked(s);
+			health.textContent = (s.running ? '● Работает' : '○ Остановлен') + '  ·  Автозапуск ' + (s.enabled ? 'включён' : 'выключен');
+			system.textContent = s.system + (s.free == null ? '' : '\nСвободно на диске — ' + s.free + ' МиБ');
+			blocked.hidden = !!s.running && !!Object.keys(saved).length;
+			uploadPage.disabled = !writable || !blocked.hidden;
+			commands.replaceChildren();
+			if (!writable) return;
+			function action(title, op) {
+				commands.appendChild(button(title, async function() {
+					checked(await control(op));
+					await new Promise(function(done) { window.setTimeout(done, 1000); });
+					await refresh();
+				}));
+			}
+			if (s.running) { action('Перезапустить', 'restart'); action('Остановить', 'stop'); }
+			else action('Запустить', 'start');
+			action(s.enabled ? 'Выключить автозапуск' : 'Включить автозапуск', s.enabled ? 'disable' : 'enable');
 		}
 		function refresh() { return getStatus().then(display); }
-		display(data[1]);
-		service.appendChild(health);
-		service.appendChild(controls);
-		root.appendChild(service);
-		if (!state.has_token) {
-			const intro = section('Первый запуск');
-			intro.appendChild(E('p', {}, 'Укажите токен и Telegram ID. В «Ресурсах» проверьте каталог данных. Настройки можно сохранить сразу. Затем подключите Kindle по Wi-Fi или настройте Amazon.'));
-			root.appendChild(intro);
-		}
-
-		const tabs = E('div', { 'class': 'kdb-bar' });
-		const form = E('fieldset');
-		form.disabled = !writable;
-		const panels = [];
-		function activate(index) {
-			panels.forEach(function(p, i) {
-				p.el.hidden = i !== index;
-				p.btn.classList.toggle('cbi-button-positive', i === index);
-				p.btn.setAttribute('aria-pressed', String(i === index));
-			});
-		}
-		function panel(title) {
-			const index = panels.length, el = section(title);
-			const btn = button(title, function() { activate(index); });
-			panels.push({ el: el, btn: btn });
-			tabs.appendChild(btn); form.appendChild(el);
-			return el;
-		}
-		const base = panel('Telegram'), wifi = panel('Kindle по Wi-Fi'), cloud = panel('Amazon'), resources = panel('Ресурсы');
-		const token = text(base, 'Токен BotFather', '', 'Для замены введите новый токен.', 'password');
-		const users = text(base, 'Telegram ID', (cfg.allowed_users || []).filter(Boolean).join(', '), 'Числовые ID доверенных пользователей через запятую.');
-		const local = text(base, 'Каталог локального API', cfg.local_api_dir, 'Для обычного Telegram оставьте пустым. Для локального API нужен сервер на 127.0.0.1:8081.');
-		const devices = [], deviceList = E('div');
-		wifi.appendChild(E('p', {}, 'Для отправки только через Amazon удалите устройства из списка.'));
-		wifi.appendChild(deviceList);
-		Object.keys(cfg.devices || {}).forEach(function(k) { deviceForm(deviceList, devices, k, cfg.devices[k]); });
-		wifi.appendChild(button('Добавить Kindle', function() {
-			deviceForm(deviceList, devices, '', { folders: { books: { path: '/mnt/us/documents/Books', reader: 'stock' } } });
-		}, 'cbi-button-add'));
-
-		const mail = E('fieldset');
-		const useMail = toggle(cloud, 'Отправлять через SMTP', !!cfg.smtp && smtp.host !== 'smtp.example.org', mail,
-			'Сохранение с отключённой почтой удалит настройки SMTP. Добавьте отправителя в разрешённые адреса Amazon.');
-		const host = text(mail, 'SMTP-сервер', smtp.host);
-		const port = integer(mail, 'Порт', smtp.port || 465, 1, 65535);
-		const security = select(mail, 'Защита', smtp.security || 'ssl', [['ssl', 'TLS'], ['starttls', 'STARTTLS']]);
-		const user = text(mail, 'Логин', smtp.user);
-		const password = text(mail, 'Пароль приложения', '', 'При изменении сервера или логина введите пароль повторно.', 'password');
-		const sender = text(mail, 'Отправитель', smtp.sender);
-		const accounts = text(mail, 'Адреса Kindle', (smtp.accounts || []).join(', '), 'Адреса @kindle.com через запятую. Можно вводить и в боте.');
-		const attachment = integer(mail, 'Вложение, МиБ', smtp.max_attachment_mb || 17, 1, 4096);
-		function placeholders() {
-			token.placeholder = state.has_token ? 'Сохранён · оставить без изменений' : 'Введите токен';
-			password.placeholder = state.has_password ? 'Сохранён · оставить без изменений' : 'Введите пароль';
-		}
-		placeholders();
-		const dir = text(resources, 'Каталог данных', state.suggested || cfg.data_dir, 'Предложенные папки создаются при сохранении. Для своего пути укажите существующую папку. Очередь при смене пути не переносится.');
-		const drives = E('div', { 'class': 'kdb-bar' });
-		const storageHint = E('p', { 'role': 'status' });
-		const options = Array.isArray(state.storage) ? state.storage : [];
-		function showSpace() {
-			const drive = options.find(function(opt) { return opt.path === dir.value.trim(); });
-			storageHint.textContent = drive ? 'Свободно на выбранном диске — ' + drive.free + ' МиБ' +
-				(drive.free < 512 ? '. Мало места для конвертации манги и крупных книг.' : '') : 'Проверьте доступность указанной папки.';
-		}
-		options.forEach(function(opt) {
-			const label = (opt.path === '/opt/kindlebot/data' ? 'Системный раздел' : opt.path) + ' · ' + opt.free + ' МиБ';
-			const choice = button('', function() { dir.value = opt.path; showSpace(); });
-			choice.textContent = label;
-			drives.appendChild(choice);
-		});
-		dir.addEventListener('input', showSpace);
-		showSpace();
-		resources.append(drives, storageHint);
-		const maxFile = integer(resources, 'Файл, МиБ', cfg.max_local_mb, 1, 4096);
-		const maxQueue = integer(resources, 'Очередь, МиБ', cfg.max_queue_mb, 1, 1048576);
-		const workers = integer(resources, 'Обработчики', cfg.workers, 1, 4);
-		const nice = integer(resources, 'Приоритет nice', cfg.nice, 0, 19);
-		const timeout = integer(resources, 'Конвертация, секунд', cfg.conversion_timeout_sec, 10, 86400);
-		const image = text(resources, 'Docker-образ Calibre', cfg.converter_image, 'Пустое поле отключает резервный Calibre.');
-		const memory = text(resources, 'Память Calibre', cfg.converter_memory, 'Например, 768m');
-		activate(0);
-		root.appendChild(tabs); root.appendChild(form);
-		function save(apply) {
-			for (let i = 0; i < panels.length; i++) {
-				const bad = panels[i].el.querySelector('input:invalid');
-				if (bad) { activate(i); bad.reportValidity(); return; }
-			}
-			const ids = list(users);
-			if (!ids.length || ids.some(function(id) { return !/^[1-9]\d*$/.test(id) || !Number.isSafeInteger(Number(id)); })) {
-				activate(0); throw new Error('Укажите числовые Telegram ID через запятую.');
-			}
-			const conf = {
-				telegram_token: token.value.trim(), allowed_users: ids.map(Number), local_api_dir: local.value.trim() || null,
-				data_dir: dir.value.trim(), max_local_mb: Number(maxFile.value), max_queue_mb: Number(maxQueue.value),
-				workers: Number(workers.value), nice: Number(nice.value), conversion_timeout_sec: Number(timeout.value),
-				converter_image: image.value.trim() || null, converter_memory: memory.value.trim(),
-				devices: keyed(devices, 'Устройство'), smtp: useMail.checked ? {
-					host: host.value.trim(), port: Number(port.value), security: security.value,
-					user: user.value.trim(), password: password.value, sender: sender.value.trim(),
-					accounts: list(accounts), max_attachment_mb: Number(attachment.value)
-				} : null
-			};
-			if (!conf.smtp && !devices.length) throw new Error('Добавьте Kindle или включите SMTP.');
-			form.disabled = true;
-			return saveConfig(JSON.stringify(conf), state.revision).then(checked).then(function(reply) {
-				state = reply;
-				token.value = ''; password.value = ''; placeholders();
-				if (!apply) { notify('Настройки сохранены. Перед запуском завершите подключение Kindle, если используете Wi-Fi.', 'info'); return refresh(); }
-				return control('restart').then(checked).then(function() {
-					notify('Настройки сохранены. Запрошен перезапуск службы.', 'info');
-					return new Promise(function(done) { window.setTimeout(done, 1000); });
-				}).then(refresh);
-			}).finally(function() { form.disabled = false; });
-		}
-		if (writable) root.appendChild(E('div', { 'class': 'cbi-page-actions kdb-bar' }, [
-			button('Сохранить и перезапустить', function() { return save(true); }, 'cbi-button-apply'),
-			button('Сохранить', function() { return save(false); }, 'cbi-button-save'),
-			button('Сбросить изменения', function() { window.location.reload(); })
-		]));
+		display(current);
+		tab(!current.running || !Object.keys(saved).length);
 		return root;
 	},
 	handleSaveApply: null,

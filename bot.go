@@ -59,7 +59,7 @@ func (b *Bot) handle(ctx context.Context, u Update) error {
 		if c.p.Choice.Mode == "" {
 			e = errChoose
 		} else if b.cfg.Local == "" && d.Size > 20*mib {
-			e = errors.New("Лимит Telegram 20 МБ. Используйте /inbox или локальный Bot API.")
+			e = errors.New("Лимит Telegram 20 МБ. Загрузите файл в LuCI → KindleDeliveryBot или используйте /inbox.")
 		} else {
 			if d.Size == 0 {
 				var info Doc
@@ -86,7 +86,7 @@ func (b *Bot) handle(ctx context.Context, u Update) error {
 var home = []Button{{"🏠 В начало", "home"}}
 var errChoose = errors.New("Выберите получателя и формат через /start.")
 var stale = errors.New("Кнопка устарела. Откройте /start.")
-var statuses = map[string]string{"pending": "⏳ В очереди", "busy": "⚙ В работе", "failed": "⚠ Ошибка", "sent": "✉ Принято SMTP", "done": "✅ На Kindle", "cancelled": "Отменено"}
+var statuses = map[string]string{"pending": "⏳ В очереди", "busy": "⚙ В работе", "failed": "⚠ Ошибка", "sent": "Отправлено ранее", "done": "Доставлено ранее", "accepted": "✅ Принято Send to Kindle", "cancelled": "Отменено"}
 
 func (r *Rows) add(title, data string) { *r = append(*r, []Button{{title, data}}) }
 func (r *Rows) pages(prefix string, page int, more bool) {
@@ -114,11 +114,8 @@ func (c *chat) command(cmd string) (string, Rows, error) {
 			}
 			r = append(r, []Button{{"⭐ " + d.Label + " · " + modes[x.Mode], "fav:" + k}, {"✕", "del:" + k}})
 		}
-		for _, k := range slices.Sorted(maps.Keys(c.cfg.Devices)) {
-			r.add("📶 "+c.cfg.Devices[k].Label, "dev:"+k)
-		}
-		if c.cfg.SMTP != nil {
-			r.add("✉ Через Amazon", "cloud")
+		for _, k := range slices.Sorted(maps.Keys(c.cfg.Targets)) {
+			r.add("📚 "+c.cfg.Targets[k].Label, "target:"+k)
 		}
 		r = append(r, []Button{{"📋 Очередь", "queue:0"}, {"📊 NanoPi", "stats"}, {"Помощь", "help"}})
 		return "Куда отправить книгу?\n⭐ — избранное. ✕ удаляет маршрут.", r, nil
@@ -131,13 +128,7 @@ func (c *chat) command(cmd string) (string, Rows, error) {
 	case "/id":
 		return fmt.Sprintf("Ваш Telegram ID — %d", c.uid), Rows{home}, nil
 	case "/help":
-		return "/start — выберите устройство, папку и формат. Можно сохранить маршрут ⭐ и прислать несколько документов подряд.\n/inbox — взять файл с NanoPi\n/queue — повторить или отменить\n/stats — ресурсы NanoPi\n/cancel — сбросить выбор\n\nДля Wi-Fi нужен SSH. В Amazon папку выбирает сервис. Пароли в чат отправлять не нужно.", Rows{home}, nil
-	}
-	if c.p.Enter {
-		if !kindleAddress.MatchString(cmd) {
-			return "", nil, errors.New("Введите адрес вида name@kindle.com.")
-		}
-		return c.choose(Choice{Email: cmd})
+		return "/start — выберите Kindle и формат. Можно добавить выбор в избранное ⭐. Отправьте книгу как документ. Для больших файлов используйте LuCI.\n/inbox — выбрать файл с NanoPi\n/queue — история и повтор\n/stats — ресурсы NanoPi\n/cancel — сбросить выбор", Rows{home}, nil
 	}
 	return "", nil, errChoose
 }
@@ -146,22 +137,14 @@ func (c *chat) choose(x Choice) (string, Rows, error) {
 	if e != nil {
 		return "", nil, e
 	}
-	c.p.Enter = false
+
 	c.p.Choice = x
 	c.p.Nonce = nonce()
-	format := "epub"
-	if d.Reader == "stock" {
-		format = "azw3"
-	}
 	var r Rows
-	for _, m := range []string{"auto", "keep", format, "manga"} {
+	for _, m := range []string{"auto", "keep", "epub", "manga"} {
 		r.add(modes[m], "mode:"+c.p.Nonce+":"+m)
 	}
-	target := "EPUB"
-	if d.Reader == "stock" {
-		target = "PDF"
-	}
-	return d.Label + "\n\n«Авто» сохраняет совместимые книги. «Манга» делит развороты справа налево и создаёт " + target + ".", append(r, home), nil
+	return d.Label + "\nАвто сохраняет совместимые книги. Архивы комиксов → PDF, в режиме «Манга» развороты справа налево. EPUB — отдельный вариант конвертации. Лимит результата 200 МБ.", append(r, home), nil
 }
 func (c *chat) ready() (string, Rows, error) {
 	x := c.p.Choice
@@ -170,7 +153,7 @@ func (c *chat) ready() (string, Rows, error) {
 		return "", nil, e
 	}
 	c.p.Nonce = nonce()
-	c.p.Enter = false
+
 	var r Rows
 	if !slices.Contains(slices.Collect(maps.Values(c.p.Favorites)), x) {
 		r.add("⭐ В избранное", "save:"+c.p.Nonce)
@@ -180,7 +163,7 @@ func (c *chat) ready() (string, Rows, error) {
 	if c.cfg.Local == "" {
 		limit = min(limit, 20)
 	}
-	return fmt.Sprintf("%s · %s\nПришлите книгу документом до %d МБ или выберите файл через /inbox.", d.Label, modes[x.Mode], limit), r, nil
+	return fmt.Sprintf("%s · %s\nПришлите книгу документом до %d МБ или загрузите через LuCI или /inbox.", d.Label, modes[x.Mode], limit), r, nil
 }
 func (c *chat) click(data string) (string, Rows, error) {
 	op, rest, _ := strings.Cut(data, ":")
@@ -189,46 +172,13 @@ func (c *chat) click(data string) (string, Rows, error) {
 	if page < 0 || page > 1000000 {
 		page = 0
 	}
-	var r Rows
 	switch op {
 	case "home":
 		return c.command("/start")
 	case "stats", "help":
 		return c.command("/" + op)
-	case "dev":
-		d, ok := c.cfg.Devices[a]
-		if !ok {
-			break
-		}
-		c.p.Choice = Choice{}
-		c.p.Nonce = ""
-		c.p.Enter = false
-		for _, k := range slices.Sorted(maps.Keys(d.Folders)) {
-			f := d.Folders[k]
-			reader := "Kindle"
-			if f.Reader == "ko" {
-				reader = "KOReader"
-			}
-			r.add(reader+" · "+f.Path, "dir:"+a+":"+k)
-		}
-		return "Выберите папку на " + d.Label, append(r, home), nil
-	case "dir":
-		return c.choose(Choice{Device: a, Folder: b})
-	case "cloud":
-		if c.cfg.SMTP == nil {
-			break
-		}
-		c.p.Choice = Choice{}
-		c.p.Enter = true
-		c.p.Nonce = nonce()
-		for i, addr := range c.cfg.SMTP.Accounts {
-			r.add(addr, fmt.Sprintf("addr:%s:%d", c.p.Nonce, i))
-		}
-		return "Выберите или введите адрес @kindle.com. Amazon управляет размещением книги.", append(r, home), nil
-	case "addr":
-		if i, e := strconv.Atoi(b); e == nil && c.cfg.SMTP != nil && a == c.p.Nonce && i >= 0 && i < len(c.cfg.SMTP.Accounts) {
-			return c.choose(Choice{Email: c.cfg.SMTP.Accounts[i]})
-		}
+	case "target":
+		return c.choose(Choice{Target: a})
 	case "mode":
 		if a != "" && a == c.p.Nonce && modes[b] != "" {
 			c.p.Choice.Mode = b

@@ -30,7 +30,7 @@ for prog in fbc boko go-comic-converter; do
     printf '#!/bin/sh\nexec qemu-aarch64-static "%s" "$@"\n' "$bin/$prog" > "$work/emulated/$prog"
     chmod +x "$work/emulated/$prog"
 done
-jq --arg root "$work" '.telegram_token="1:dummy" | .allowed_users=[1] | .data_dir=$root | .tool_dir=($root+"/emulated") | .devices={} | .smtp.password="dummy"' config.example.json > "$work/test.json"
+jq --arg root "$work" '.telegram_token="1:dummy" | .allowed_users=[1] | .data_dir=$root | .tool_dir=($root+"/emulated")' config.example.json > "$work/test.json"
 qemu-aarch64-static "$bin/kindlebot" -config "$work/test.json" test-converter
 qemu-aarch64-static "$bin/kindlebot" rpc list | jq -e 'has("get") and has("save") and has("control") and has("status")'
 echo '{}' | qemu-aarch64-static "$bin/kindlebot" -config "$work/test.json" rpc call get | jq -e '(.settings | fromjson | .telegram_token) == "" and .has_token'

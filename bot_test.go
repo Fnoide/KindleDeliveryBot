@@ -4,20 +4,19 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
-	"crypto/sha256"
+
 	"database/sql"
-	"encoding/base64"
+
 	"encoding/json"
 	"fmt"
 	"image/jpeg"
 	"io"
-	"mime"
-	"mime/multipart"
+
 	"net/http"
 	"net/http/httptest"
-	"net/mail"
+
 	"os"
-	"os/exec"
+
 	"path/filepath"
 	"strings"
 	"sync"
@@ -32,7 +31,7 @@ func must(t *testing.T, e error) {
 }
 func fixture(t *testing.T) *Store {
 	t.Helper()
-	c := Config{Root: t.TempDir(), Users: []int64{7}, Max: 50, Queue: 100, Workers: 1, Timeout: 120, SMTP: &MailConfig{Limit: 17}, Devices: map[string]Device{"pw": {Label: "Книга", Folders: map[string]Folder{"ko": {Path: "/mnt/us/Books", Reader: "ko"}}}}}
+	c := Config{Root: t.TempDir(), Users: []int64{7}, Max: 50, Queue: 100, Workers: 1, Timeout: 120, Targets: map[string]Dest{choice.Target: testDevice}}
 	s, e := openStore(c)
 	must(t, e)
 	t.Cleanup(func() { s.Close() })
@@ -40,18 +39,21 @@ func fixture(t *testing.T) *Store {
 }
 func fill(w io.Writer) error { _, e := io.WriteString(w, "book"); return e }
 
-var wifi = Choice{Device: "pw", Folder: "ko", Mode: "auto"}
+var testDevice = Dest{Account: "test", Serial: "PW12", Label: "My reader"}
+var choice = Choice{Target: targetID(testDevice.Account, testDevice.Serial), Mode: "auto"}
 
 func TestPlan(t *testing.T) {
-	for _, r := range [][4]string{{"a.fb2", "stock", "auto", "a.azw3"}, {"a.epub", "stock", "auto", "a.azw3"}, {"a.fb2", "ko", "auto", "a.fb2"}, {"a.cbz", "stock", "manga", "a.pdf"}, {"a.cbz", "ko", "auto", "a.cbz"}, {"a.cb7", "ko", "auto", "a.cbz"}, {"a.cbr", "amazon", "auto", "a.epub"}, {"a.fb2.zip", "amazon", "auto", "a.epub"}, {"a.pdf", "stock", "auto", "a.pdf"}, {"a.cbr", "ko", "manga", "a.epub"}} {
-		out, e := plan(r[0], r[1], r[2])
+	for _, r := range [][3]string{{"a.epub", "auto", "a.epub"}, {"a.mobi", "auto", "a.epub"}, {"a.kfx", "auto", "a.epub"}, {"a.cbz", "manga", "a.pdf"}, {"a.cb7", "auto", "a.pdf"}, {"a.cbr", "epub", "a.epub"}, {"a.fb2.zip", "auto", "a.epub"}, {"a.pdf", "manga", "a.pdf"}} {
+		out, e := plan(r[0], r[1])
 		must(t, e)
-		if out != r[3] {
+		if out != r[2] {
 			t.Fatal(r, out)
 		}
 	}
-	if _, e := plan("x.cbz", "amazon", "keep"); e == nil {
-		t.Fatal("invalid Amazon input")
+	for _, ext := range []string{"kfx", "mobi", "cbz", "cbr", "cb7", "azw3"} {
+		if _, e := plan("x."+ext, "keep"); e == nil {
+			t.Fatal(ext)
+		}
 	}
 	if _, e := cleanName("bad.sh"); e == nil {
 		t.Fatal("invalid input")
@@ -62,33 +64,31 @@ func TestPlan(t *testing.T) {
 		t.Fatal(name)
 	}
 }
-func TestPythonState(t *testing.T) {
+func TestLegacyQueue(t *testing.T) {
 	s := fixture(t)
-	_, e := s.Exec(`INSERT INTO prefs VALUES(7,'{"favorites":{"123":{"device":"pw","folder":"ko","mode":"auto"}},"choice":{"email":"old@kindle.com","mode":"auto"}}');
+	_, e := s.Exec(`INSERT INTO prefs VALUES(7,'{"favorites":{"123":{"device":"pw","mode":"auto"}},"choice":{"email":"old","mode":"auto"}}');
  INSERT INTO jobs(uid,event,dest,mode,source,output,size,created,state) VALUES
- (7,11,'{"email": "old@kindle.com", "reader": "amazon"}','auto','a.epub','a.epub',4,0,'busy'),
- (7,12,'{"device": "pw","reader":"ko","path":"/mnt/us/Books"}','auto','x.cbz','x.cbz',4,0,'busy');`)
+ (7,11,'{"email":"old"}','auto','a.epub','a.epub',4,0,'busy'),
+ (7,12,'{"device":"pw"}','auto','x.cbz','x.cbz',4,0,'pending');`)
 	must(t, e)
 	must(t, s.recover())
 	p, e := s.prefs(7)
 	must(t, e)
-	if p.Favorites["123"] != wifi || p.Choice.Email != "old@kindle.com" {
+	if len(p.Favorites) != 0 || p.Choice.Mode != "" {
 		t.Fatal(p)
 	}
-	j, e := s.claim()
-	must(t, e)
-	if j.ID != 2 || j.Dest.Path != "/mnt/us/Books" {
-		t.Fatal(j)
-	}
 	if _, e = s.claim(); e != sql.ErrNoRows {
-		t.Error("SMTP retried")
+		t.Error("redelivered old job")
+	}
+	if s.change(7, 2, false) == nil {
+		t.Fatal("requeued old job")
 	}
 }
 func TestQueue(t *testing.T) {
 	s := fixture(t)
-	id, e := s.enqueue(7, 11, wifi, "том.cbz", 4, fill)
+	id, e := s.enqueue(7, 11, choice, "том.cbz", 4, fill)
 	must(t, e)
-	other, e := s.enqueue(7, 11, wifi, "том.cbz", 4, nil)
+	other, e := s.enqueue(7, 11, choice, "том.cbz", 4, nil)
 	must(t, e)
 	if id != other {
 		t.Fatal(id, other)
@@ -112,7 +112,7 @@ func TestQueue(t *testing.T) {
 }
 func TestConcurrentClaims(t *testing.T) {
 	s := fixture(t)
-	_, e := s.enqueue(7, 1, wifi, "a.pdf", 4, fill)
+	_, e := s.enqueue(7, 1, choice, "a.pdf", 4, fill)
 	must(t, e)
 	var wg sync.WaitGroup
 	ids := make(chan int64, 4)
@@ -134,7 +134,7 @@ func TestConcurrentClaims(t *testing.T) {
 func TestSize(t *testing.T) {
 	s := fixture(t)
 	for i, size := range []int64{3, 5, 0, 60 * mib} {
-		if _, e := s.enqueue(7, int64(i), wifi, "file.pdf", size, fill); e == nil {
+		if _, e := s.enqueue(7, int64(i), choice, "file.pdf", size, fill); e == nil {
 			t.Fatal(size)
 		}
 	}
@@ -188,7 +188,7 @@ func TestBot(t *testing.T) {
 		must(t, e)
 		return p
 	}
-	p := click("dir:pw:ko")
+	p := click("target:" + choice.Target)
 	p = click("mode:" + p.Nonce + ":auto")
 	p = click("save:" + p.Nonce)
 	if len(p.Favorites) != 1 {
@@ -218,49 +218,6 @@ func TestLocalAPI(t *testing.T) {
 	}
 	if copyLocal(cache, "../config.json", &buf) == nil {
 		t.Fatal("escape")
-	}
-}
-func TestStreamingMail(t *testing.T) {
-	var buf bytes.Buffer
-	src := bytes.Repeat([]byte{0, 255, 1, 2}, 45000)
-	must(t, compose(&buf, "from@example.com", "reader@kindle.com", "Книга.epub", bytes.NewReader(src)))
-	msg, e := mail.ReadMessage(&buf)
-	must(t, e)
-	_, p, e := mime.ParseMediaType(msg.Header.Get("Content-Type"))
-	must(t, e)
-	part, e := multipart.NewReader(msg.Body, p["boundary"]).NextPart()
-	must(t, e)
-	if part.FileName() != "Книга.epub" {
-		t.Fatal(part.FileName())
-	}
-	data, e := io.ReadAll(base64.NewDecoder(base64.StdEncoding, part))
-	must(t, e)
-	if !bytes.Equal(data, src) {
-		t.Fatal("attachment damaged")
-	}
-}
-func TestSSHScript(t *testing.T) {
-	sh, e := exec.LookPath("sh")
-	if e != nil {
-		t.Skip("no sh")
-	}
-	dir := t.TempDir()
-	name := "Книга '$(touch bad)'.txt"
-	run := func(sum, data string) int {
-		cmd := exec.Command(sh, "-c", script("books", name, fmt.Sprintf("%x", sha256.Sum256([]byte(sum)))))
-		cmd.Dir = dir
-		cmd.Stdin = strings.NewReader(data)
-		cmd.Stderr = os.Stderr
-		_ = cmd.Run()
-		return cmd.ProcessState.ExitCode()
-	}
-	if run("full", "ful") != 43 || run("book", "book") != 0 || run("book", "book") != 0 || run("new", "new") != 42 {
-		t.Fatal("checksum/overwrite")
-	}
-	files, e := os.ReadDir(filepath.Join(dir, "books"))
-	must(t, e)
-	if len(files) != 1 || files[0].Name() != name {
-		t.Fatal(files)
 	}
 }
 func TestManga(t *testing.T) {
@@ -296,7 +253,7 @@ func TestManga(t *testing.T) {
 }
 func TestCache(t *testing.T) {
 	s := fixture(t)
-	_, e := s.enqueue(7, 1, Choice{Device: "pw", Folder: "ko", Mode: "auto"}, "x.epub", 4, fill)
+	_, e := s.enqueue(7, 1, choice, "x.epub", 4, fill)
 	must(t, e)
 	j, e := s.claim()
 	must(t, e)

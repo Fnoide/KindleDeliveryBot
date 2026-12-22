@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -16,6 +17,13 @@ import (
 
 // rpcd invokes the plugin once per call. Configuration passes via stdin only.
 // No credentials are returned to LuCI, even to administrators.
+type setupRequest struct {
+	ID     string `json:"id"`
+	URL    string `json:"url"`
+	Name   string `json:"name"`
+	Size   int64  `json:"size"`
+	Choice Choice `json:"choice"`
+}
 type rpcRequest struct {
 	Settings string `json:"settings"`
 	Revision string `json:"revision"`
@@ -34,15 +42,11 @@ func publicSettings(file string) (Params, error) {
 	if e != nil {
 		return nil, errors.New("исправьте синтаксис config.json по SSH")
 	}
-	result := Params{"revision": revision(data), "has_token": configured(c.Token), "has_password": false}
+	result := Params{"revision": revision(data), "has_token": configured(c.Token), "accounts": accounts(filepath.Join(filepath.Dir(file), "amazon"))}
 	options := storageOptions()
 	result["storage"] = options
 	result["suggested"] = suggestDataDir(c, options)
 	c.Token = ""
-	if c.SMTP != nil {
-		result["has_password"] = configured(c.SMTP.Password)
-		c.SMTP.Password = ""
-	}
 	// Wrapping JSON as a string avoids ubus converting empty arrays and large IDs.
 	settings, e := json.Marshal(c)
 	if e != nil {
@@ -72,12 +76,6 @@ func saveSettings(ctx context.Context, file string, req rpcRequest) error {
 	if c.Token == "" {
 		c.Token = old.Token
 	}
-	if c.SMTP != nil && c.SMTP.Password == "" && old.SMTP != nil && configured(old.SMTP.Password) {
-		if c.SMTP.Host != old.SMTP.Host || c.SMTP.Port != old.SMTP.Port || c.SMTP.Security != old.SMTP.Security || c.SMTP.User != old.SMTP.User {
-			return errors.New("при смене сервера или логина SMTP введите пароль заново")
-		}
-		c.SMTP.Password = old.SMTP.Password
-	}
 	body, e := json.MarshalIndent(c, "", "  ")
 	if e != nil {
 		return e
@@ -98,16 +96,6 @@ func saveSettings(ctx context.Context, file string, req rpcRequest) error {
 	}
 	if _, e = readConfig(name, true); e != nil {
 		return e
-	}
-	dir := filepath.Join(filepath.Dir(file), "keys")
-	for id, d := range c.Devices {
-		if d.Key == filepath.Join(dir, id) {
-			if _, err := os.Lstat(d.Key); os.IsNotExist(err) {
-				if _, err := pairDevice(ctx, dir, "key", pairing{ID: id}); err != nil {
-					return err
-				}
-			}
-		}
 	}
 	current, e := os.ReadFile(file)
 	if e != nil || revision(current) != req.Revision {
@@ -141,11 +129,16 @@ func rpcCall(ctx context.Context, file, method string, req rpcRequest) (Params, 
 	case "get":
 		return publicSettings(file)
 	case "setup":
-		var p pairing
+		var p setupRequest
 		if json.Unmarshal([]byte(req.Settings), &p) != nil {
 			return nil, errors.New("проверьте параметры Kindle")
 		}
-		return pairDevice(ctx, filepath.Join(filepath.Dir(file), "keys"), req.Action, p)
+		switch req.Action {
+		case "prepare", "upload", "discard":
+			return uploadAction(file, req.Action, p)
+		default:
+			return amazonSetup(ctx, file, req.Action, p)
+		}
 	case "save":
 		if e := saveSettings(ctx, file, req); e != nil {
 			return nil, e
@@ -187,4 +180,74 @@ func serveRPC(parent context.Context, file, op, method string, r io.Reader, w io
 		result = Params{"error": e.Error()}
 	}
 	return enc.Encode(result)
+}
+
+// LuCI's authenticated cgi-upload writes to the data partition. Only a
+// complete upload with a generated name is published to the SQLite worker.
+func uploadAction(file, action string, p setupRequest) (Params, error) {
+	c, e := loadConfig(file)
+	if e != nil {
+		return nil, e
+	}
+	if action == "prepare" {
+		p.ID = rand.Text()
+	}
+	if !accountID.MatchString(p.ID) {
+		return nil, errors.New("Неизвестный файл загрузки")
+	}
+	path := filepath.Join(c.Root, ".kindle-"+p.ID+".part")
+	if action == "discard" {
+		os.Remove(path)
+		return Params{"success": true}, nil
+	}
+	dest, e := c.dest(p.Choice)
+	if e != nil {
+		return nil, e
+	}
+	name, e := cleanName(p.Name)
+	if e != nil {
+		return nil, e
+	}
+	output, e := plan(name, p.Choice.Mode)
+	if e != nil {
+		return nil, e
+	}
+	if p.Size <= 0 || p.Size > c.Max*mib {
+		return nil, errors.New("Файл пуст или больше лимита исходника")
+	}
+	if output == name && p.Size > amazonLimit {
+		return nil, errTooBig
+	}
+	if action == "prepare" {
+		if freeSpace(c.Root) < p.Size+64*mib {
+			return nil, errors.New("Недостаточно места на накопителе")
+		}
+		files, _ := os.ReadDir(c.Root)
+		for _, item := range files {
+			id := strings.TrimSuffix(strings.TrimPrefix(item.Name(), ".kindle-"), ".part")
+			if accountID.MatchString(id) && item.Name() == ".kindle-"+id+".part" {
+				if st, err := item.Info(); err == nil && time.Since(st.ModTime()) > 24*time.Hour {
+					os.Remove(filepath.Join(c.Root, item.Name()))
+				}
+			}
+		}
+		return Params{"id": p.ID, "path": path}, nil
+	}
+	st, e := os.Lstat(path)
+	if e != nil || !st.Mode().IsRegular() || st.Size() != p.Size {
+		return nil, errors.New("Файл загружен не полностью")
+	}
+	if e = os.Chmod(path, 0600); e != nil {
+		return nil, e
+	}
+	s, e := openStore(c)
+	if e != nil {
+		return nil, e
+	}
+	defer s.Close()
+	id, e := s.publish(c.Users[0], nil, dest, p.Choice.Mode, name, output, p.Size, path)
+	if e != nil {
+		return nil, e
+	}
+	return Params{"job": id}, nil
 }

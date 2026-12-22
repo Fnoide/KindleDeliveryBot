@@ -36,54 +36,26 @@ func pause(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-// Avoid two SSH writers racing for the same final name on a reader.
-var sshWriter sync.Mutex
-
 func (b *Bot) process(ctx context.Context, j Job) error {
-	state, msg, delay := "done", "", 0
-	var err error
-	if !slices.Contains(b.cfg.Users, j.UID) {
-		return b.finish(j, "failed", "Пользователь отключён", 0)
+	if !slices.Contains(b.cfg.Users, j.UID) || !b.cfg.enabled(j.Dest) {
+		return b.finish(j, "failed", "Пользователь или Kindle отключён. Откройте /start", 0)
 	}
-	file, e := b.cfg.convert(ctx, j, b.folder(j.ID))
-	if e != nil {
-		log.Printf("conversion #%d: %v", j.ID, e)
-		msg = "Ошибка конвертации. Проверьте формат, свободное место и test-converter."
-		if strings.Contains(e.Error(), "нужен Calibre") {
-			msg = e.Error()
-		}
+	state, msg := "accepted", "Amazon обработает книгу. Синхронизируйте библиотеку Kindle."
+	file, err := b.cfg.convert(ctx, j, b.folder(j.ID))
+	if err != nil {
 		state = "failed"
-	} else {
-		if j.Dest.Email != "" {
-			err = sendMail(ctx, b.cfg.SMTP, j, file)
-			state = "sent"
-			msg = "Дальнейшую обработку выполняет Amazon."
-		} else {
-			sshWriter.Lock()
-			err = b.cfg.push(ctx, j, file)
-			sshWriter.Unlock()
-		}
-		if err != nil {
-			state = "failed"
+		msg = "Ошибка конвертации. Проверьте формат, отсутствие DRM и свободное место."
+		if strings.Contains(err.Error(), "нужен Calibre") {
 			msg = err.Error()
-			if errors.Is(err, offline) {
-				state = "pending"
-				delay = min(900, 30<<min(5, max(0, j.Attempts-1)))
-			}
 		}
+	} else if err = b.cfg.deliver(ctx, j, file); err != nil {
+		state = "failed"
+		msg = err.Error()
 	}
-	if ctx.Err() != nil && state != "done" && state != "sent" {
-		return nil
+	if err = b.finish(j, state, msg, 0); err != nil {
+		return err
 	}
-	if e = b.finish(j, state, msg, delay); e != nil {
-		return e
-	}
-	if delay == 0 || j.Attempts == 1 {
-		if e = b.api.send(ctx, j.UID, fmt.Sprintf("#%d · %s\n%s\n%s\n%s", j.ID, statuses[state], j.Output, j.Dest.Label, msg), nil); e != nil {
-			log.Printf("notification #%d: %v", j.ID, e)
-		}
-	}
-	return nil
+	return b.api.send(ctx, j.UID, fmt.Sprintf("#%d · %s\n%s\n%s\n%s", j.ID, statuses[state], j.Output, j.Dest.Label, msg), nil)
 }
 func (b *Bot) worker(ctx context.Context) {
 	// Linux nice applies per thread. Keep this worker and its children on a
@@ -174,7 +146,7 @@ func start() error {
 		}
 		return nil
 	}
-	c, e := loadConfig(*path)
+	c, e := readConfig(*path, flag.Arg(0) == "test-converter" || flag.Arg(0) == "logout-cloud")
 	if e != nil {
 		return e
 	}

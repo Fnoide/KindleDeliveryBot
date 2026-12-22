@@ -9,6 +9,7 @@ config.json
 *.sqlite*
 data/
 keys/
+amazon/
 .env
 *.env
 inbox/

@@ -11,14 +11,14 @@ if [ "${1:-}" = "--deps" ]; then
     if [ ! -f /www/cgi-bin/luci ]; then
         apk add luci-ssl
     fi
-    apk add ca-bundle openssh-client openssh-keygen openssh-client-utils luci-base rpcd
+    apk add ca-bundle luci-base rpcd cgi-io
 fi
 test -s install.sh || { echo "Missing updater"; exit 1; }
 for asset in kindlebot kindlebot.js menu.json acl.json; do
     test -s "openwrt/luci/$asset" || { echo "Missing LuCI asset: $asset"; exit 1; }
 done
 test -x /etc/init.d/rpcd || { echo "Install LuCI and rpcd first"; exit 1; }
-mkdir -p /opt/kindlebot/bin /etc/kindlebot/keys
+mkdir -p /opt/kindlebot/bin /etc/kindlebot/amazon
 running=0
 if [ -x /etc/init.d/kindlebot ]; then
     if /etc/init.d/kindlebot running >/dev/null 2>&1; then running=1; fi
@@ -49,5 +49,9 @@ cp openwrt/luci/acl.json /usr/share/rpcd/acl.d/luci-app-kindlebot.json
 cp openwrt/luci/kindlebot.js /www/luci-static/resources/view/kindlebot.js
 chmod 644 /usr/share/luci/menu.d/luci-app-kindlebot.json /usr/share/rpcd/acl.d/luci-app-kindlebot.json /www/luci-static/resources/view/kindlebot.js
 /etc/init.d/rpcd restart
-if [ "$running" = 1 ]; then /etc/init.d/kindlebot start; fi
+if [ "$running" = 1 ] && grep -q '"targets"' /etc/kindlebot/config.json; then
+    /etc/init.d/kindlebot start
+else
+    echo "Link your Amazon account in LuCI and save settings before starting the bot."
+fi
 echo "LuCI: Services -> KindleDeliveryBot. Log in again after rpcd restart."
