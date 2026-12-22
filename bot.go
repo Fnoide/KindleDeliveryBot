@@ -141,10 +141,10 @@ func (c *chat) choose(x Choice) (string, Rows, error) {
 	c.p.Choice = x
 	c.p.Nonce = nonce()
 	var r Rows
-	for _, m := range []string{"auto", "keep", "epub", "manga"} {
+	for _, m := range []string{"auto", "keep", "comic", "manga", "epub", "mangaepub"} {
 		r.add(modes[m], "mode:"+c.p.Nonce+":"+m)
 	}
-	return d.Label + "\nАвто сохраняет совместимые книги. Архивы комиксов → PDF, в режиме «Манга» развороты справа налево. EPUB — отдельный вариант конвертации. Лимит результата 200 МБ.", append(r, home), nil
+	return d.Label + "\nАвто оставляет страницы архивов целыми в PDF. Для разворотов CBZ, CBR, CB7 выберите порядок половин. MOBI, AZW3 и KFX → EPUB в «Авто». Лимит результата 200 МБ.", append(r, home), nil
 }
 func (c *chat) ready() (string, Rows, error) {
 	x := c.p.Choice

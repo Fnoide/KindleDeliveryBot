@@ -1,0 +1,14 @@
+#!/bin/sh /etc/rc.common
+START=97
+STOP=11
+USE_PROCD=1
+
+start_service() {
+    [ -s /etc/kindlebot/telegram.json ] || return 1
+    [ -x /opt/kindlebot/bin/telegram-bot-api ] || return 1
+    procd_open_instance
+    procd_set_param command /opt/kindlebot/bin/kindlebot local-serve
+    procd_set_param term_timeout 30
+    procd_set_param respawn 3600 10 5
+    procd_close_instance
+}

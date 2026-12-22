@@ -205,7 +205,7 @@ func (p *pdfBook) add(src image.Image, rect image.Rectangle) error {
 	p.print("<< /Length %d >>\nstream\n%sendstream\nendobj\n", len(payload), payload)
 	return p.err
 }
-func (p *pdfBook) page(file string, rtl bool) error {
+func (p *pdfBook) page(file string, mode string) error {
 	f, e := os.Open(file)
 	if e != nil {
 		return e
@@ -216,13 +216,14 @@ func (p *pdfBook) page(file string, rtl bool) error {
 		return e
 	}
 	a := img.Bounds()
-	if a.Dx() <= a.Dy() {
+	// A landscape illustration is not necessarily a two-page spread.
+	if a.Dx() <= a.Dy() || (mode != "comic" && mode != "manga") {
 		return p.add(img, a)
 	}
 	b := a
 	b.Min.X = a.Min.X + a.Dx()/2
 	a.Max.X = b.Min.X
-	if rtl {
+	if mode == "manga" {
 		a, b = b, a
 	}
 	if e = p.add(img, a); e != nil {
@@ -230,13 +231,13 @@ func (p *pdfBook) page(file string, rtl bool) error {
 	}
 	return p.add(img, b)
 }
-func makePDF(pages []pageFile, w *bounded, rtl bool) error {
+func makePDF(pages []pageFile, w *bounded, mode string) error {
 	p := pdfBook{out: w, size: w.left, offsets: make([]int64, 3)}
 	p.write([]byte("%PDF-1.4\n%\xe2\xe3\xcf\xd3\n"))
 	p.object(1)
 	p.print("<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
 	for _, page := range pages {
-		if e := p.page(page.file, rtl); e != nil {
+		if e := p.page(page.file, mode); e != nil {
 			return e
 		}
 	}

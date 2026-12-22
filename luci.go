@@ -18,11 +18,13 @@ import (
 // rpcd invokes the plugin once per call. Configuration passes via stdin only.
 // No credentials are returned to LuCI, even to administrators.
 type setupRequest struct {
-	ID     string `json:"id"`
-	URL    string `json:"url"`
-	Name   string `json:"name"`
-	Size   int64  `json:"size"`
-	Choice Choice `json:"choice"`
+	Login    apiLogin `json:"login"`
+	Revision string   `json:"revision"`
+	ID       string   `json:"id"`
+	URL      string   `json:"url"`
+	Name     string   `json:"name"`
+	Size     int64    `json:"size"`
+	Choice   Choice   `json:"choice"`
 }
 type rpcRequest struct {
 	Settings string `json:"settings"`
@@ -56,6 +58,9 @@ func publicSettings(file string) (Params, error) {
 	return result, nil
 }
 func saveSettings(ctx context.Context, file string, req rpcRequest) error {
+	if localBusy() {
+		return errors.New("Дождитесь переключения Telegram")
+	}
 	data, e := os.ReadFile(file)
 	if e != nil {
 		return errors.New("не удалось прочитать config.json")
@@ -73,6 +78,12 @@ func saveSettings(ctx context.Context, file string, req rpcRequest) error {
 	}
 	// The directory from which the root service launches programs is SSH-only.
 	c.ToolDir = old.ToolDir
+	if (c.Local == managedCache || old.Local == managedCache) && c.Local != old.Local {
+		return errors.New("Используйте переключатель локального Telegram API")
+	}
+	if old.Local == managedCache && c.Token != "" && c.Token != old.Token {
+		return errors.New("Для смены токена сначала вернитесь к облачному API")
+	}
 	if c.Token == "" {
 		c.Token = old.Token
 	}
@@ -134,6 +145,10 @@ func rpcCall(ctx context.Context, file, method string, req rpcRequest) (Params, 
 			return nil, errors.New("проверьте параметры Kindle")
 		}
 		switch req.Action {
+		case "local-status":
+			return localStatus(ctx, file), nil
+		case "local-install", "local-cloud":
+			return requestLocal(file, req.Action, p)
 		case "prepare", "upload", "discard":
 			return uploadAction(file, req.Action, p)
 		default:
@@ -145,6 +160,9 @@ func rpcCall(ctx context.Context, file, method string, req rpcRequest) (Params, 
 		}
 		return publicSettings(file)
 	case "control":
+		if localBusy() {
+			return nil, errors.New("Дождитесь переключения Telegram")
+		}
 		if e := serviceAction(ctx, file, req.Action); e != nil {
 			return nil, e
 		}

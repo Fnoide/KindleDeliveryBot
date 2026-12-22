@@ -1,6 +1,13 @@
 package main
 
-import "golang.org/x/sys/windows"
+import (
+	"errors"
+	"golang.org/x/sys/windows"
+)
+
+func runServer(args, env []string) error {
+	return errors.New("сервер работает на OpenWrt")
+}
 
 func freeSpace(dir string) int64 {
 	var n uint64

@@ -126,7 +126,7 @@ return view.extend({
 		const blocked = note('Завершите настройку и запустите службу, чтобы отправлять книги.');
 		const saved = cfg.targets || {};
 		const target = choice(send, 'Получатель', Object.keys(saved).map(function(id) { return [id, saved[id].label]; }));
-		const format = choice(send, 'Обработка', [['auto','Авто'],['manga','Манга · PDF справа налево'],['epub','Преобразовать в EPUB'],['keep','Без конвертации на NanoPi']]);
+		const format = choice(send, 'Обработка', [['auto','Авто · целые страницы'],['comic','Комикс · PDF слева направо'],['manga','Манга · PDF справа налево'],['epub','EPUB · слева направо'],['mangaepub','Манга · EPUB справа налево'],['keep','Без конвертации на NanoPi']]);
 		const file = field(send, 'Книга или том', E('input', { 'type': 'file' }),
 			'До ' + cfg.max_local_mb + ' МиБ на входе. Готовая книга для Amazon — до 200 МБ.');
 		const progress = E('progress', { 'max': '1' });
@@ -156,7 +156,7 @@ return view.extend({
 				file.disabled = target.disabled = format.disabled = false;
 			}
 		}
-		send.append(note('Авто сохраняет EPUB и PDF. Архивы CBZ, CBR и CB7 превращаются в PDF. Для чтения разворотов справа налево выберите «Манга». Книга попадёт в облачную библиотеку Amazon.'),
+		send.append(note('Авто сохраняет EPUB и PDF. Для архивов «Авто» сохраняет целые страницы в PDF. Остальные режимы конвертации архивов делят горизонтальные страницы пополам. Книга попадёт в облачную библиотеку Amazon.'),
 			bar(button('Отправить', sendFile, 'cbi-button-apply')), progress, feedback);
 		uploadPage.append(blocked, send);
 		const telegram = section('1. Telegram');
@@ -164,6 +164,58 @@ return view.extend({
 		token.placeholder = state.has_token ? 'Токен сохранён' : 'Вставьте токен';
 		const users = text(telegram, 'Ваш Telegram ID', (cfg.allowed_users || []).filter(Boolean).join(', '),
 			'Несколько ID через запятую. Каждый из них сможет отправлять книги на все выбранные устройства.');
+		const localPanel = E('details', {}, [E('summary', {}, 'Большие файлы в Telegram · локальный Bot API')]);
+		const apiStatus = note('Сначала сохраните основные настройки Telegram и Amazon.');
+		const app = E('fieldset');
+		const apiID = text(app, 'api_id', '', 'Числовой идентификатор приложения Telegram.');
+		const apiHash = text(app, 'api_hash', '', 'Ключ приложения из 32 символов. Сохранённое значение скрыто.', 'password');
+		const launch = button('Установить и подключить', function() { return switchAPI('local-install'); }, 'cbi-button-positive');
+		const back = button('Вернуться в облако', function() { return switchAPI('local-cloud'); });
+		let watching = false, timer;
+		async function checkAPI() {
+			window.clearTimeout(timer);
+			const s = await call('local-status');
+			apiStatus.textContent = (s.manual ? 'Подключён внешний локальный API.' :
+				s.managed ? 'Локальный API · ' + (s.running ? 'сервер работает' : 'сервер остановлен') :
+				'Облачный API · загрузка до 20 МБ') + (s.message ? '\n' + s.message : '');
+			app.disabled = s.busy || s.manual || !state.has_token || !Object.keys(saved).length;
+			launch.textContent = s.managed ? 'Повторить подключение' : 'Установить и подключить';
+			back.hidden = !s.managed;
+			apiID.placeholder = apiHash.placeholder = s.saved ? 'Сохранено · оставьте оба поля пустыми' : '';
+			if (s.busy) {
+				watching = true;
+				timer = window.setTimeout(function() {
+					if (root.isConnected) checkAPI().catch(function(e) { apiStatus.textContent = e.message; });
+				}, 2500);
+			} else if (watching) {
+				watching = false;
+				notify(s.message || 'Обновите страницу для проверки состояния.', 'info');
+				window.setTimeout(function() { window.location.reload(); }, 3500);
+			}
+		}
+		async function switchAPI(action) {
+			if (window.location.protocol !== 'https:') throw new Error('Для настройки Telegram откройте LuCI по HTTPS.');
+			const install = action === 'local-install';
+			if (!window.confirm(install ?
+				'Бот ненадолго остановится. После выхода из облачного API вернуться в него можно через 10 минут. Сохраните изменения перед переключением. Продолжить?' :
+				'Бот отключит локальный сервер. Размер файла через Telegram снова будет ограничен 20 МБ. Кэш и ключи останутся на NanoPi. Продолжить?')) return;
+			app.disabled = true;
+			try {
+				await call(action, { revision:state.revision, login:install ? { api_id:apiID.value.trim(), api_hash:apiHash.value.trim() } : {} });
+				apiHash.value = apiID.value = '';
+				watching = true;
+				await checkAPI();
+			} catch (e) { app.disabled = false; throw e; }
+		}
+		app.appendChild(bar(launch, back));
+		app.disabled = true;
+		localPanel.append(note('Для отправки манги документом из Telegram сохраните настройки и дождитесь завершения активных передач. Получите api_id и api_hash, создав приложение в Telegram. Не отправляйте их в чат.'),
+			E('a', { 'href':'https://my.telegram.org/apps', 'target':'_blank', 'rel':'noopener noreferrer' }, 'Открыть my.telegram.org ↗'),
+			apiStatus, app, button('Проверить состояние', checkAPI));
+		localPanel.addEventListener('toggle', function() {
+			if (localPanel.open) checkAPI().catch(function(e) { apiStatus.textContent = e.message; });
+		});
+		telegram.appendChild(localPanel);
 		const amazon = section('2. Аккаунт Amazon');
 		amazon.appendChild(note('Войдите на сайте Amazon. Бот зарегистрирует клиент Send to Kindle и сохранит ключ доступа на NanoPi. Интеграция неофициальная. Пароль вводите только на сайте Amazon.'));
 		const accounts = E('div'), signIn = E('div');
@@ -243,7 +295,8 @@ return view.extend({
 		});
 		storage.appendChild(drives);
 		const extra = E('details', { 'class':'cbi-section' }, [E('summary', {}, 'Дополнительно')]);
-		const local = text(extra, 'Каталог локального Bot API', cfg.local_api_dir, 'Для обычного Telegram оставьте пустым. Для файлов свыше 20 МБ используйте вкладку «Отправить книгу».');
+		const manual = cfg.local_api_dir && cfg.local_api_dir !== '/opt/kindlebot-telegram';
+		const local = manual ? text(extra, 'Каталог стороннего Bot API', cfg.local_api_dir, 'Для перехода на встроенный сервер сначала отключите сторонний API.') : null;
 		const max = integer(extra, 'Исходник, МиБ', cfg.max_local_mb, 1, 4096);
 		const queue = integer(extra, 'Очередь, МиБ', cfg.max_queue_mb, 1, 1048576);
 		const workers = integer(extra, 'Обработчики', cfg.workers, 1, 4);
@@ -263,7 +316,7 @@ return view.extend({
 			});
 			if (apply && !Object.keys(targets).length) throw new Error('Подключите Amazon и отметьте хотя бы один Kindle.');
 			const conf = Object.assign({}, cfg, { targets:targets, telegram_token:token.value.trim(), allowed_users:ids.map(Number),
-				local_api_dir:local.value.trim(), data_dir:dir.value.trim(), max_local_mb:Number(max.value), max_queue_mb:Number(queue.value),
+				local_api_dir:local ? local.value.trim() : cfg.local_api_dir, data_dir:dir.value.trim(), max_local_mb:Number(max.value), max_queue_mb:Number(queue.value),
 				workers:Number(workers.value), nice:Number(nice.value), conversion_timeout_sec:Number(timeout.value),
 				converter_image:image.value.trim(), converter_memory:memory.value.trim() });
 			state = checked(await saveConfig(JSON.stringify(conf), state.revision));

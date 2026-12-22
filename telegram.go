@@ -104,11 +104,11 @@ func (t *Telegram) download(ctx context.Context, d Doc, w io.Writer) error {
 		return errors.New("размер файла изменился")
 	}
 	if t.cache != "" {
-		const prefix = "/var/lib/telegram-bot-api/"
-		if !strings.HasPrefix(info.Path, prefix) {
-			return errors.New("проверьте каталог локального API")
+		name, err := cacheFile(t.cache, info.Path)
+		if err != nil {
+			return err
 		}
-		return copyLocal(t.cache, strings.TrimPrefix(info.Path, prefix), w)
+		return copyLocal(t.cache, name, w)
 	}
 	req, e := http.NewRequestWithContext(ctx, "GET", t.files+info.Path, nil)
 	if e != nil {
@@ -126,6 +126,17 @@ func (t *Telegram) download(ctx context.Context, d Doc, w io.Writer) error {
 		return errors.New("загрузка прервалась, повторите отправку")
 	}
 	return nil
+}
+func cacheFile(cache, path string) (string, error) {
+	prefix := "/var/lib/telegram-bot-api/"
+	if cache == managedCache {
+		prefix = managedCache + "/"
+	}
+	name, ok := strings.CutPrefix(path, prefix)
+	if !ok || !filepath.IsLocal(name) {
+		return "", errors.New("проверьте каталог локального API")
+	}
+	return name, nil
 }
 func copyLocal(dir, name string, w io.Writer) error {
 	if !filepath.IsLocal(name) {

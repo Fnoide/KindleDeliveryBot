@@ -102,7 +102,7 @@ func (c Config) dest(x Choice) (Dest, error) {
 	return d, nil
 }
 
-var modes = map[string]string{"auto": "Авто", "keep": "Без конвертации", "epub": "EPUB", "manga": "Манга · PDF справа налево"}
+var modes = map[string]string{"auto": "Авто · целые страницы", "keep": "Без конвертации", "epub": "EPUB · слева направо", "comic": "Комикс · PDF слева направо", "manga": "Манга · PDF справа налево", "mangaepub": "Манга · EPUB справа налево"}
 
 func in(ext, list string) bool { return ext != "" && strings.Contains(" "+list+" ", " "+ext+" ") }
 
@@ -151,14 +151,14 @@ func plan(name, mode string) (string, error) {
 	if (mode == "auto" || mode == "keep") && in(ext, amazon) {
 		return name, nil
 	}
-	if mode == "manga" && !in(ext, comics) && !in(ext, "mobi azw3 kfx epub pdf") {
-		return "", errors.New("Для манги выберите CBZ, CBR, CB7, EPUB, PDF или книгу Kindle без DRM")
-	}
-	if mode == "manga" && in(ext, "epub pdf") {
-		return name, nil
+	if (mode == "comic" || mode == "manga" || mode == "mangaepub") && !in(ext, comics) {
+		if in(ext, "epub pdf") {
+			return name, nil
+		}
+		return "", errors.New("Деление разворотов доступно для CBZ, CBR, CB7. Для MOBI, AZW3 и KFX выберите «Авто» → EPUB")
 	}
 	target := "epub"
-	if in(ext, comics) && mode != "epub" {
+	if in(ext, comics) && mode != "epub" && mode != "mangaepub" {
 		target = "pdf"
 	}
 	return name[:len(name)-len(ext)] + target, nil

@@ -123,6 +123,12 @@ func start() error {
 	flag.Parse()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	switch flag.Arg(0) {
+	case "local-serve":
+		return startLocalServer()
+	case "local-job":
+		return runLocalJob(ctx, *path)
+	}
 	if flag.Arg(0) == "rpc" {
 		return serveRPC(ctx, *path, flag.Arg(1), flag.Arg(2), os.Stdin, os.Stdout)
 	}

@@ -11,7 +11,7 @@ function E(tag, opts = {}, content = []) {
 	const el = {
 		tag, opts, label: typeof content === 'string' ? content : '',
 		children: Array.isArray(content) ? content : [],
-		classList: { toggle() {} }, querySelector() { return null; },
+		classList: { toggle() {} }, querySelector() { return null; }, addEventListener() {},
 		appendChild(x) {
 			if (tag === 'select' && !this.children.length) this.value = x.opts.value;
 			this.children.push(x);
@@ -27,7 +27,7 @@ const rpc = {
 	declare({method}) {
 		return async function(a, b) {
 			events.push(method === 'setup' ? a : method);
-			if (method === 'get') return { settings:JSON.stringify(config), revision:'1', suggested:'/opt/kindlebot/data' };
+			if (method === 'get') return { settings:JSON.stringify(config), revision:'1', has_token:!!saved, suggested:'/opt/kindlebot/data' };
 			if (method === 'status') return { running, enabled:false };
 			if (method === 'control') { running = true; return {success:true}; }
 			if (method === 'save') {
@@ -35,6 +35,13 @@ const rpc = {
 				return {revision:'2', settings:a};
 			}
 			const p = JSON.parse(b);
+			if (a === 'local-status') return { busy:false, managed:false };
+			if (a === 'local-install') {
+				assert.equal(p.login.api_id,'42');
+				assert.equal(p.login.api_hash,'a'.repeat(32));
+				assert.equal(p.revision,'1');
+				return {success:true};
+			}
 			if (a === 'login') return {login:'login-id', url:'https://www.amazon.com/ap/signin'};
 			if (a === 'link') {
 				assert.equal(p.id,'login-id');
@@ -64,7 +71,7 @@ const request = {
 const view = Function('rpc','request','view','E','L','ui','document','window','FormData',source)(
 	rpc, request, {extend:v=>v}, E, {env:{cgi_base:'/cgi-bin',sessionid:'test'}},
 	{addNotification(_,msg,type) { if (type === 'error') errors.push(msg.children[0]); }},
-	{createTextNode:v=>v}, {location:{protocol:'https:'},setTimeout(){}}, class extends Map {append(k,v) {this.set(k,v);}}
+	{createTextNode:v=>v}, {location:{protocol:'https:'},setTimeout(){},clearTimeout(){},confirm(){return true;}}, class extends Map {append(k,v) {this.set(k,v);}}
 );
 async function click(label) {
 	const btn = nodes.find(n=>n.label === label);
@@ -90,5 +97,11 @@ async function click(label) {
 	nodes.find(n=>n.opts.type==='file').files=[{name:'manga.cbz',size:180000000}];
 	await click('Отправить');
 	assert.deepEqual(events.slice(-2),['prepare','upload']);
+	await click('Проверить состояние');
+	const keys = nodes.filter(n=>n.tag==='input');
+	keys[3].value='42'; keys[4].value='a'.repeat(32);
+	await click('Установить и подключить');
+	assert.deepEqual(events.slice(-2),['local-install','local-status']);
+	assert.equal(keys[4].value,'');
 	console.log('LuCI setup and upload passed');
 })().catch(err=>{console.error(err);process.exitCode=1;});

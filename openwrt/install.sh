@@ -11,9 +11,10 @@ if [ "${1:-}" = "--deps" ]; then
     if [ ! -f /www/cgi-bin/luci ]; then
         apk add luci-ssl
     fi
-    apk add ca-bundle luci-base rpcd cgi-io
+    apk add ca-bundle curl luci-base rpcd cgi-io
 fi
 test -s install.sh || { echo "Missing updater"; exit 1; }
+test -s openwrt/telegram-api.sha256 || { echo "Missing Telegram checksum"; exit 1; }
 for asset in kindlebot kindlebot.js menu.json acl.json; do
     test -s "openwrt/luci/$asset" || { echo "Missing LuCI asset: $asset"; exit 1; }
 done
@@ -31,6 +32,10 @@ for name in kindlebot fbc boko go-comic-converter; do
 done
 cp openwrt/kindlebot /etc/init.d/kindlebot
 chmod 755 /etc/init.d/kindlebot
+cp openwrt/kindlebot-api /etc/init.d/kindlebot-api
+chmod 755 /etc/init.d/kindlebot-api
+cp openwrt/telegram-install.sh openwrt/telegram-api.sha256 /opt/kindlebot/bin/
+chmod 700 /opt/kindlebot/bin/telegram-install.sh
 if [ ! -f /etc/kindlebot/config.json ]; then
     cp config.example.json /etc/kindlebot/config.json
     echo "Choose a data directory in LuCI. It will be created on save."

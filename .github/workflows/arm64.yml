@@ -6,6 +6,7 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
 jobs:
   build:
     runs-on: ubuntu-24.04
@@ -23,8 +24,11 @@ jobs:
           node tools/test-luci.cjs
           jq -e '."admin/services/kindlebot".action.path == "kindlebot"' openwrt/luci/menu.json
           sh -n openwrt/install.sh
+          sh -n openwrt/kindlebot-api
+          sh -n openwrt/telegram-install.sh
           sh -n install.sh
           sh tools/test-latest.sh
+          sh tools/test-telegram.sh
           sh -n openwrt/luci/kindlebot
           go mod verify
           go vet ./...
@@ -34,6 +38,31 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y qemu-user-static
           sh tools/bundle.sh
+      - name: Fetch Telegram binary built by the pinned ARM64 job
+        if: github.ref == 'refs/tags/v3.1.0'
+        uses: actions/download-artifact@v4
+        with:
+          name: telegram-arm64
+          run-id: 51063097865
+          github-token: ${{ github.token }}
+          path: dist/
+      - name: Verify the optional local API package
+        if: github.ref == 'refs/tags/v3.1.0'
+        run: |
+          archive=telegram-bot-api-linux-arm64.tar.gz
+          cd dist
+          echo "$(cat ../openwrt/telegram-api.sha256)  $archive" | sha256sum -c -
+          sha256sum "$archive" >> SHA256SUMS
+          mkdir "$RUNNER_TEMP/tg"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/tg"
+          qemu-aarch64-static "$RUNNER_TEMP/tg/telegram-bot-api" --version
+          cd "$RUNNER_TEMP/tg"
+          TELEGRAM_API_ID=42 TELEGRAM_API_HASH=0123456789abcdef0123456789abcdef \
+            qemu-aarch64-static ./telegram-bot-api --local --http-ip-address=127.0.0.1 --http-port=8081 --dir="$PWD" --temp-dir="$PWD" &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          curl --retry 8 --retry-connrefused --retry-delay 1 --max-time 10 -sS -o /dev/null http://127.0.0.1:8081/
+          kill -0 "$server"
       - uses: actions/upload-artifact@v4
         with:
           name: KindleDeliveryBot-linux-arm64

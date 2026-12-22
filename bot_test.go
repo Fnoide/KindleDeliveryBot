@@ -231,7 +231,11 @@ func TestManga(t *testing.T) {
 	}
 	for _, rtl := range []bool{false, true} {
 		var b bytes.Buffer
-		must(t, makePDF(pages, &bounded{&b, 10 * mib}, rtl))
+		mode := "comic"
+		if rtl {
+			mode = "manga"
+		}
+		must(t, makePDF(pages, &bounded{&b, 10 * mib}, mode))
 		if !bytes.Contains(b.Bytes(), []byte("/Count 4 ")) {
 			t.Fatal("spread count")
 		}

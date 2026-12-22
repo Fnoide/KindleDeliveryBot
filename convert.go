@@ -96,7 +96,7 @@ func (c Config) native(ctx context.Context, j Job, input, out, dir string) error
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		rtl := j.Mode == "manga"
+		rtl := j.Mode == "manga" || j.Mode == "mangaepub"
 		dest := out
 		if target == "epub" || target == "azw3" {
 			dest = filepath.Join(dir, "volume.cbz")
@@ -107,7 +107,7 @@ func (c Config) native(ctx context.Context, j Job, input, out, dir string) error
 		}
 		w := &bounded{f, min(c.Max*mib, freeSpace(dir)-32*mib)}
 		if target == "pdf" {
-			e = makePDF(pages, w, rtl)
+			e = makePDF(pages, w, j.Mode)
 		} else {
 			e = makeCBZ(pages, w)
 		}
@@ -129,7 +129,7 @@ func (c Config) native(ctx context.Context, j Job, input, out, dir string) error
 		if target == "azw3" {
 			epub = filepath.Join(dir, "volume.epub")
 		}
-		e = c.command(ctx, dir, "go-comic-converter", "-ignore-config", "-input", dest, "-output", epub, "-profile", "KPW12", "-workers", "1", "-mode", mode, "-doublepagemode", "0", "-limitmb", "0", "-title", strings.TrimSuffix(j.Source, filepath.Ext(j.Source)))
+		e = c.command(ctx, dir, "go-comic-converter", "-ignore-config", "-input", dest, "-output", epub, "-profile", "KPW12", "-workers", "1", "-mode", mode, "-doublepagemode", "0", "-crop=0", "-noblankimage=0", "-titlepage", "0", "-limitmb", "0", "-title", strings.TrimSuffix(j.Source, filepath.Ext(j.Source)))
 		if e != nil {
 			return e
 		}

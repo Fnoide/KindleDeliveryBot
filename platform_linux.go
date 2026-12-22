@@ -15,7 +15,8 @@ func freeSpace(dir string) int64 {
 	}
 	return int64(st.Bavail) * int64(st.Bsize)
 }
-func priority(n int) error { return unix.Setpriority(unix.PRIO_PROCESS, 0, n) }
+func priority(n int) error               { return unix.Setpriority(unix.PRIO_PROCESS, 0, n) }
+func runServer(args, env []string) error { return unix.Exec(args[0], args, env) }
 func systemStats() string {
 	mem, temp := "н/д", "н/д"
 	b, _ := os.ReadFile("/proc/meminfo")
