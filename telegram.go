@@ -38,6 +38,7 @@ type Doc struct {
 	Path string `json:"file_path"`
 }
 type Message struct {
+	ID         int64 `json:"message_id"`
 	From, Chat User
 	Text       string
 	Document   *Doc
@@ -58,6 +59,8 @@ type Button struct {
 type Rows [][]Button
 type Params map[string]any
 
+var errPanelMissing = errors.New("сообщение больше недоступно")
+
 func (t *Telegram) call(ctx context.Context, method string, params Params, out any) error {
 	timeout := 50 * time.Second
 	if method == "getFile" && t.cache != "" {
@@ -77,16 +80,46 @@ func (t *Telegram) call(ctx context.Context, method string, params Params, out a
 	}
 	defer resp.Body.Close()
 	var reply struct {
-		OK     bool
-		Result json.RawMessage
+		OK          bool
+		Result      json.RawMessage
+		Description string
 	}
-	if e = json.NewDecoder(io.LimitReader(resp.Body, 8*mib)).Decode(&reply); e != nil || !reply.OK {
+	e = json.NewDecoder(io.LimitReader(resp.Body, 8*mib)).Decode(&reply)
+	if e == nil && !reply.OK && method == "editMessageText" && resp.StatusCode == 400 {
+		desc := strings.ToLower(reply.Description)
+		switch {
+		case strings.Contains(desc, "message is not modified"):
+			return nil
+		case strings.Contains(desc, "message to edit not found"), strings.Contains(desc, "message can't be edited"), strings.Contains(desc, "message_id_invalid"):
+			return errPanelMissing
+		}
+	}
+	if e != nil || !reply.OK {
 		return fmt.Errorf("Telegram %s HTTP %d", method, resp.StatusCode)
 	}
 	if out != nil {
 		return json.Unmarshal(reply.Result, out)
 	}
 	return nil
+}
+func (t *Telegram) panel(ctx context.Context, uid, id int64, text string, rows Rows) (int64, error) {
+	args := Params{"chat_id": uid, "text": text, "reply_markup": Params{"inline_keyboard": rows}}
+	if id > 0 {
+		args["message_id"] = id
+		e := t.call(ctx, "editMessageText", args, nil)
+		if !errors.Is(e, errPanelMissing) {
+			return id, e
+		}
+		delete(args, "message_id")
+	}
+	var sent Message
+	if e := t.call(ctx, "sendMessage", args, &sent); e != nil {
+		return id, e
+	}
+	if sent.ID <= 0 {
+		return id, errors.New("Telegram не вернул номер сообщения")
+	}
+	return sent.ID, nil
 }
 func (t *Telegram) send(ctx context.Context, uid int64, text string, rows Rows) error {
 	p := Params{"chat_id": uid, "text": text}

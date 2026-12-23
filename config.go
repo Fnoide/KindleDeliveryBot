@@ -102,8 +102,6 @@ func (c Config) dest(x Choice) (Dest, error) {
 	return d, nil
 }
 
-var modes = map[string]string{"auto": "Авто · целые страницы", "keep": "Без конвертации", "epub": "EPUB · слева направо", "comic": "Комикс · PDF слева направо", "manga": "Манга · PDF справа налево", "mangaepub": "Манга · EPUB справа налево"}
-
 func in(ext, list string) bool { return ext != "" && strings.Contains(" "+list+" ", " "+ext+" ") }
 
 const comics = "cbz cbr cb7"
@@ -142,11 +140,13 @@ func cleanName(name string) (string, error) {
 }
 func plan(name, mode string) (string, error) {
 	ext := extension(name)
-	if modes[mode] == "" {
-		return "", errors.New("выберите режим через /start")
+	switch mode {
+	case "auto", "keep", "epub", "comic", "manga", "mangaepub":
+	default:
+		return "", errors.New("Выберите формат для загруженного файла")
 	}
 	if mode == "keep" && !in(ext, amazon) {
-		return "", errors.New("Send to Kindle не принимает этот файл напрямую. Выберите «Авто»")
+		return "", errors.New("Send to Kindle не принимает этот файл напрямую. Выберите формат для преобразования")
 	}
 	if (mode == "auto" || mode == "keep") && in(ext, amazon) {
 		return name, nil
@@ -155,7 +155,7 @@ func plan(name, mode string) (string, error) {
 		if in(ext, "epub pdf") {
 			return name, nil
 		}
-		return "", errors.New("Деление разворотов доступно для CBZ, CBR, CB7. Для MOBI, AZW3 и KFX выберите «Авто» → EPUB")
+		return "", errors.New("Деление разворотов доступно для CBZ, CBR, CB7. Для MOBI, AZW3 и KFX выберите EPUB")
 	}
 	target := "epub"
 	if in(ext, comics) && mode != "epub" && mode != "mangaepub" {

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -27,13 +28,20 @@ CREATE TABLE IF NOT EXISTS cursor(id INTEGER PRIMARY KEY,value INTEGER);
 
 type Store struct {
 	*sql.DB
-	cfg Config
-	dir string
+	cfg    Config
+	dir    string
+	panels sync.Map // per-chat locks shared by the poller and queue workers
 }
 type Prefs struct {
 	Favorites map[string]Choice `json:"favorites"`
 	Choice    Choice            `json:"choice"`
 	Nonce     string            `json:"nonce"`
+	Draft     int64             `json:"draft,omitempty"`
+	Kind      string            `json:"kind,omitempty"`
+	Panel     int64             `json:"panel,omitempty"`
+	Text      string            `json:"text,omitempty"`
+	Rows      Rows              `json:"rows,omitempty"`
+	Watch     int64             `json:"watch,omitempty"`
 }
 type Job struct {
 	ID, UID                            int64
@@ -57,7 +65,7 @@ func openStore(c Config) (*Store, error) {
 		db.Close()
 		return nil, e
 	}
-	return &Store{db, c, filepath.Join(c.Root, "jobs")}, nil
+	return &Store{DB: db, cfg: c, dir: filepath.Join(c.Root, "jobs")}, nil
 }
 func (s *Store) folder(id int64) string { return filepath.Join(s.dir, strconv.FormatInt(id, 10)) }
 func (s *Store) recover() error {
@@ -81,7 +89,7 @@ func (s *Store) recover() error {
 			continue
 		}
 		var active bool
-		if e = s.QueryRow("SELECT EXISTS(SELECT 1 FROM jobs WHERE id=? AND state IN ('pending','busy','failed'))", id).Scan(&active); e != nil {
+		if e = s.QueryRow("SELECT EXISTS(SELECT 1 FROM jobs WHERE id=? AND state IN ('draft','pending','busy','failed'))", id).Scan(&active); e != nil {
 			return e
 		}
 		if !active {
@@ -104,9 +112,8 @@ func (s *Store) prefs(uid int64) (Prefs, error) {
 	} else if e == sql.ErrNoRows {
 		e = nil
 	}
-	if p.Choice.Target == "" {
+	if p.Draft == 0 {
 		p.Choice = Choice{}
-		p.Nonce = ""
 	}
 	for k, v := range p.Favorites {
 		if v.Target == "" {
@@ -137,25 +144,29 @@ func (s *Store) enqueue(uid, event int64, x Choice, name string, size int64, cop
 	if e != sql.ErrNoRows {
 		return 0, e
 	}
-	d, e := s.cfg.dest(x)
-	if e != nil {
-		return 0, e
-	}
 	name, e = cleanName(name)
 	if e != nil {
 		return 0, e
 	}
-	output, e := plan(name, x.Mode)
-	if e != nil {
-		return 0, e
-	}
-	if output == name && size > amazonLimit {
-		return 0, errTooBig
+	var d Dest
+	output := name
+	if x != (Choice{}) {
+		d, e = s.cfg.dest(x)
+		if e != nil {
+			return 0, e
+		}
+		output, e = plan(name, x.Mode)
+		if e != nil {
+			return 0, e
+		}
+		if output == name && size > amazonLimit {
+			return 0, errTooBig
+		}
 	}
 	if size <= 0 || size > s.cfg.Max*mib {
 		return 0, errors.New("пустой файл или превышен max_local_mb")
 	}
-	if e = s.QueryRow("SELECT coalesce(sum(size),0) FROM jobs WHERE state IN ('pending','failed','busy')").Scan(&used); e != nil {
+	if e = s.QueryRow("SELECT coalesce(sum(size),0) FROM jobs WHERE state IN ('draft','pending','failed','busy')").Scan(&used); e != nil {
 		return 0, e
 	}
 	if used+size > s.cfg.Queue*mib || freeSpace(s.dir) < size+64*mib {
@@ -191,7 +202,11 @@ func (s *Store) publish(uid int64, event any, d Dest, mode, name, output string,
 	}
 	defer tx.Rollback()
 	raw, _ := json.Marshal(d)
-	res, e := tx.Exec("INSERT INTO jobs(uid,event,dest,mode,source,output,size,created) VALUES(?,?,?,?,?,?,?,?)", uid, event, string(raw), mode, name, output, size, time.Now().Unix())
+	state := "pending"
+	if mode == "" {
+		state = "draft"
+	}
+	res, e := tx.Exec("INSERT INTO jobs(uid,event,dest,mode,source,output,size,created,state) VALUES(?,?,?,?,?,?,?,?,?)", uid, event, string(raw), mode, name, output, size, time.Now().Unix(), state)
 	if e != nil {
 		return 0, e
 	}
@@ -200,7 +215,7 @@ func (s *Store) publish(uid int64, event any, d Dest, mode, name, output string,
 		return 0, e
 	}
 	var total int64
-	if e = tx.QueryRow("SELECT sum(size) FROM jobs WHERE state IN ('pending','busy','failed')").Scan(&total); e != nil {
+	if e = tx.QueryRow("SELECT sum(size) FROM jobs WHERE state IN ('draft','pending','busy','failed')").Scan(&total); e != nil {
 		return 0, e
 	}
 	if total > s.cfg.Queue*mib {
@@ -249,6 +264,45 @@ func (s *Store) claim() (Job, error) {
 	return readJob(s.QueryRow(`UPDATE jobs SET state='busy',attempts=attempts+1 WHERE id=(
  SELECT id FROM jobs WHERE state='pending' AND due<=? ORDER BY id LIMIT 1) RETURNING `+columns, time.Now().Unix()))
 }
+func (s *Store) draft(uid, id int64) (string, int64, error) {
+	var name string
+	var size int64
+	e := s.QueryRow("SELECT source,size FROM jobs WHERE uid=? AND id=? AND state='draft'", uid, id).Scan(&name, &size)
+	if e == sql.ErrNoRows {
+		e = stale
+	}
+	return name, size, e
+}
+
+// A draft occupies queue space but cannot be claimed until the user picks a
+// destination. A repeated button press cannot submit the same file twice.
+func (s *Store) submit(uid, id int64, x Choice) (string, error) {
+	name, size, e := s.draft(uid, id)
+	if e != nil {
+		return "", e
+	}
+	dest, e := s.cfg.dest(x)
+	if e != nil {
+		return "", e
+	}
+	output, e := plan(name, x.Mode)
+	if e != nil {
+		return "", e
+	}
+	if output == name && size > amazonLimit {
+		return "", errTooBig
+	}
+	raw, _ := json.Marshal(dest)
+	r, e := s.Exec("UPDATE jobs SET dest=?,mode=?,output=?,state='pending' WHERE uid=? AND id=? AND state='draft'", string(raw), x.Mode, output, uid, id)
+	if e != nil {
+		return "", e
+	}
+	if n, _ := r.RowsAffected(); n != 1 {
+		return "", stale
+	}
+	return output, nil
+}
+
 func (s *Store) change(uid, id int64, cancel bool) error {
 	state := "pending"
 	if cancel {
@@ -259,7 +313,7 @@ func (s *Store) change(uid, id int64, cancel bool) error {
 			return errors.New("Маршрут отключён. Отправьте файл заново через /start")
 		}
 	}
-	r, e := s.Exec("UPDATE jobs SET state=?,attempts=0,due=0,error='' WHERE uid=? AND id=? AND state IN ('pending','failed')", state, uid, id)
+	r, e := s.Exec("UPDATE jobs SET state=?,attempts=0,due=0,error='' WHERE uid=? AND id=? AND (state IN ('pending','failed') OR (state='draft' AND ?='cancelled'))", state, uid, id, state)
 	if e != nil {
 		return e
 	}

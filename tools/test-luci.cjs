@@ -6,12 +6,13 @@ const assert = require('node:assert/strict');
 const source = fs.readFileSync('openwrt/luci/kindlebot.js', 'utf8');
 const config = JSON.parse(fs.readFileSync('config.example.json'));
 const nodes = [], errors = [], events = [];
-let saved, running = false;
+let saved, running = false, https_port = 443;
+const location={protocol:'https:',href:'https://192.168.1.1/cgi-bin/luci/admin/services/kindlebot'};
 function E(tag, opts = {}, content = []) {
 	const el = {
 		tag, opts, label: typeof content === 'string' ? content : '',
 		children: Array.isArray(content) ? content : [],
-		classList: { toggle() {} }, querySelector() { return null; }, addEventListener() {},
+		classList: { toggle() {} }, querySelector() { return null; }, addEventListener(name,fn) { this['on'+name]=fn; },
 		appendChild(x) {
 			if (tag === 'select' && !this.children.length) this.value = x.opts.value;
 			this.children.push(x);
@@ -28,7 +29,7 @@ const rpc = {
 		return async function(a, b) {
 			events.push(method === 'setup' ? a : method);
 			if (method === 'get') return { settings:JSON.stringify(config), revision:'1', has_token:!!saved, suggested:'/opt/kindlebot/data' };
-			if (method === 'status') return { running, enabled:false };
+			if (method === 'status') return { running, enabled:false, https_port };
 			if (method === 'control') { running = true; return {success:true}; }
 			if (method === 'save') {
 				saved = JSON.parse(a);
@@ -48,7 +49,12 @@ const rpc = {
 				return {account:'one'};
 			}
 			if (a === 'devices') return {targets:{reader:{label:'PW12',serial:'one-device',account:'one'}}};
+			if (a === 'formats') {
+				assert.equal(p.kind,'manga');
+				return {formats:[{text:'PDF · целые страницы',callback_data:'auto'}],hint:'test'};
+			}
 			if (a === 'prepare') {
+				assert.equal(p.choice.mode,'auto');
 				assert.equal(p.size,180000000);
 				assert.equal(p.choice.target,'reader');
 				return {id:'upload-id', path:'/path/book.part'};
@@ -71,7 +77,7 @@ const request = {
 const view = Function('rpc','request','view','E','L','ui','document','window','FormData',source)(
 	rpc, request, {extend:v=>v}, E, {env:{cgi_base:'/cgi-bin',sessionid:'test'}},
 	{addNotification(_,msg,type) { if (type === 'error') errors.push(msg.children[0]); }},
-	{createTextNode:v=>v}, {location:{protocol:'https:'},setTimeout(){},clearTimeout(){},confirm(){return true;}}, class extends Map {append(k,v) {this.set(k,v);}}
+	{createTextNode:v=>v}, {location,setTimeout(){},clearTimeout(){},confirm(){return true;}}, class extends Map {append(k,v) {this.set(k,v);}}
 );
 async function click(label) {
 	const btn = nodes.find(n=>n.label === label);
@@ -94,7 +100,15 @@ async function click(label) {
 	Object.assign(config,saved);
 	nodes.length=0;
 	view.render(await view.load());
-	nodes.find(n=>n.opts.type==='file').files=[{name:'manga.cbz',size:180000000}];
+	const file=nodes.find(n=>n.opts.type==='file');
+	const [kind, format]=nodes.filter(n=>n.tag==='select');
+	file.files=[{name:'manga.cbz',size:180000000}];
+	file.onchange();
+	assert.equal(format.disabled,true);
+	kind.value='manga';
+	await kind.onchange();
+	assert.equal(format.disabled,false);
+	assert.equal(format.value,'auto');
 	await click('Отправить');
 	assert.deepEqual(events.slice(-2),['prepare','upload']);
 	await click('Проверить состояние');
@@ -103,5 +117,17 @@ async function click(label) {
 	await click('Установить и подключить');
 	assert.deepEqual(events.slice(-2),['local-install','local-status']);
 	assert.equal(keys[4].value,'');
+	assert(!nodes.some(n=>n.label==='Открыть LuCI по HTTPS'));
+	location.protocol='http:';
+	location.href='http://192.168.1.1:8080/cgi-bin/luci/admin/services/kindlebot?secret=x#token';
+	for (const port of [443,8443]) {
+		https_port=port;
+		nodes.length=0;
+		view.render(await view.load());
+		assert.equal(nodes.find(n=>n.label==='Открыть LuCI по HTTPS').opts.href,
+			'https://192.168.1.1'+(port===443?'':':8443')+'/cgi-bin/luci/admin/services/kindlebot');
+		assert.equal(nodes.find(n=>n.label==='Подключить Amazon').disabled,true);
+		assert.equal(nodes.find(n=>n.opts.type==='password').disabled,true);
+	}
 	console.log('LuCI setup and upload passed');
 })().catch(err=>{console.error(err);process.exitCode=1;});

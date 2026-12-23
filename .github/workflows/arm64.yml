@@ -28,6 +28,7 @@ jobs:
           sh -n openwrt/telegram-install.sh
           sh -n install.sh
           sh tools/test-latest.sh
+          sh tools/test-https.sh
           sh tools/test-telegram.sh
           sh -n openwrt/luci/kindlebot
           go mod verify

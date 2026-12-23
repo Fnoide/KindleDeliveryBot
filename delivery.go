@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/url"
 	"os"
@@ -13,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cyrgim/stk"
+	"github.com/Fnoide/KindleDeliveryBot/internal/stk"
 )
 
 const amazonLimit = 200_000_000
@@ -34,7 +33,7 @@ type amazonTransport struct{ base http.RoundTripper }
 
 func (t amazonTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	host := strings.ToLower(req.URL.Hostname())
-	allowed := host == "api.amazon.com" || host == "firs-ta-g7g.amazon.com" || host == "stkservice.amazon.com"
+	allowed := host == "api.amazon.com" || host == "firs-ta-g7g.amazon.com" || host == "kd.amazon.com"
 	if req.Method == "PUT" {
 		allowed = strings.HasSuffix(host, ".amazonaws.com") || strings.HasSuffix(host, ".amazon.com")
 	}
@@ -92,7 +91,8 @@ func sendDocument(ctx context.Context, client *stk.Client, j Job, path string) e
 	if st.Size() > amazonLimit {
 		return errTooBig
 	}
-	sku, e := client.Send(ctx, stk.Document{Content: f, Size: st.Size(), Title: strings.TrimSuffix(j.Output, filepath.Ext(j.Output)), Format: strings.ToUpper(format), Targets: []string{j.Dest.Serial}})
+	title, author := metadata(f, st.Size(), j.Output)
+	sku, e := client.Send(ctx, stk.Document{Content: f, Size: st.Size(), Title: title, Author: author, Format: format, Targets: []string{j.Dest.Serial}})
 	if e != nil || sku == "" {
 		var api *stk.APIError
 		if errors.As(e, &api) {
@@ -102,7 +102,7 @@ func sendDocument(ctx context.Context, client *stk.Client, j Job, path string) e
 			if api.Status == 401 || api.Status == 403 {
 				return errors.New("Amazon отклонил запрос. Проверьте часы NanoPi и подключение Amazon в LuCI")
 			}
-			return fmt.Errorf("Send to Kindle вернул HTTP %d. Проверьте формат и библиотеку перед повтором", api.Status)
+			return amazonFailure(api)
 		}
 		return errors.New("Нет подтверждения от Send to Kindle. Перед повтором проверьте библиотеку Amazon")
 	}

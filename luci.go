@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -18,6 +19,7 @@ import (
 // rpcd invokes the plugin once per call. Configuration passes via stdin only.
 // No credentials are returned to LuCI, even to administrators.
 type setupRequest struct {
+	Kind     string   `json:"kind"`
 	Login    apiLogin `json:"login"`
 	Revision string   `json:"revision"`
 	ID       string   `json:"id"`
@@ -34,6 +36,16 @@ type rpcRequest struct {
 
 func revision(data []byte) string { return fmt.Sprintf("%x", sha256.Sum256(data)) }
 func configured(s string) bool    { return s != "" && !strings.Contains(s, "REPLACE_ME") }
+
+func httpsPort(list string) int {
+	for _, listen := range strings.Fields(list) {
+		value := listen[strings.LastIndex(listen, ":")+1:]
+		if port, err := strconv.Atoi(value); err == nil && port > 0 && port <= 65535 {
+			return port
+		}
+	}
+	return 443
+}
 
 func publicSettings(file string) (Params, error) {
 	data, e := os.ReadFile(file)
@@ -145,6 +157,20 @@ func rpcCall(ctx context.Context, file, method string, req rpcRequest) (Params, 
 			return nil, errors.New("проверьте параметры Kindle")
 		}
 		switch req.Action {
+		case "formats":
+			c, e := loadConfig(file)
+			if e != nil {
+				return nil, e
+			}
+			name, e := cleanName(p.Name)
+			if e != nil {
+				return nil, e
+			}
+			if kinds[p.Kind] == "" || p.Size <= 0 || p.Size > c.Max*mib {
+				return nil, errors.New("Проверьте тип издания и размер файла")
+			}
+			options := c.formats(name, p.Kind, p.Size)
+			return Params{"formats": options, "hint": formatHint(name, p.Kind, p.Size, options)}, nil
 		case "local-status":
 			return localStatus(ctx, file), nil
 		case "local-install", "local-cloud":
@@ -171,6 +197,9 @@ func rpcCall(ctx context.Context, file, method string, req rpcRequest) (Params, 
 		running := exec.CommandContext(ctx, initPath, "running").Run() == nil
 		enabled := exec.CommandContext(ctx, initPath, "enabled").Run() == nil
 		status := Params{"running": running, "enabled": enabled, "system": systemStats()}
+		if ports, err := exec.CommandContext(ctx, "/sbin/uci", "-q", "get", "uhttpd.main.listen_https").Output(); err == nil {
+			status["https_port"] = httpsPort(string(ports))
+		}
 		if data, e := os.ReadFile(file); e == nil {
 			if c, e := parseConfig(data); e == nil && c.Root != "" {
 				if free := freeSpace(c.Root); free >= 0 {

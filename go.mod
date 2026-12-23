@@ -4,7 +4,6 @@ go 1.27.5
 
 require (
 	github.com/bodgit/sevenzip v1.6.5
-	github.com/cyrgim/stk v0.1.0
 	github.com/nwaples/rardecode/v2 v2.4.6
 	golang.org/x/image v0.49.0
 	golang.org/x/sys v0.51.0

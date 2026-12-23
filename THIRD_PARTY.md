@@ -10,7 +10,7 @@
 
 ## Клиент Send to Kindle
 
-[github.com/cyrgim/stk v0.1.0](https://github.com/cyrgim/stk) включён в бинарный файл бота.
+Каталог [internal/stk](internal/stk) содержит адаптированный клиент [cyrgim/stk v0.1.0](https://github.com/cyrgim/stk/tree/v0.1.0). Регистрация и формат сохранённых данных совместимы с предыдущей версией. Операции Kindle Docs адаптированы по [stkclient v0.3.0](https://github.com/maxdjohnson/stkclient/tree/v0.3.0).
 
 ```
 MIT License

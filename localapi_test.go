@@ -58,8 +58,8 @@ func TestLocalLargeTelegramDocument(t *testing.T) {
 		switch r.URL.Path {
 		case "/getFile":
 			fmt.Fprintf(w, `{"ok":true,"result":{"file_path":"/var/lib/telegram-bot-api/manga.pdf","file_size":%d}}`, amazonLimit)
-		case "/sendMessage":
-			fmt.Fprint(w, `{"ok":true,"result":true}`)
+		case "/sendMessage", "/editMessageText":
+			fmt.Fprint(w, `{"ok":true,"result":{"message_id":123}}`)
 		default:
 			t.Errorf("unexpected network operation %s", r.URL.Path)
 		}
@@ -69,6 +69,13 @@ func TestLocalLargeTelegramDocument(t *testing.T) {
 	must(t, s.save(7, Prefs{Choice: choice}))
 	msg := Message{From: User{ID: 7}, Chat: User{7, "private"}, Document: &Doc{"file", "manga.pdf", amazonLimit, ""}}
 	must(t, bot.handle(t.Context(), Update{ID: 975, Message: msg}))
+	p, e := s.prefs(7)
+	must(t, e)
+	if p.Draft == 0 {
+		t.Fatal("missing draft")
+	}
+	_, e = s.submit(7, p.Draft, Choice{Target: choice.Target, Mode: "keep"})
+	must(t, e)
 	j, e := s.claim()
 	must(t, e)
 	st, e := os.Stat(filepath.Join(s.folder(j.ID), "source"))

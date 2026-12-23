@@ -55,7 +55,7 @@ func (b *Bot) process(ctx context.Context, j Job) error {
 	if err = b.finish(j, state, msg, 0); err != nil {
 		return err
 	}
-	return b.api.send(ctx, j.UID, fmt.Sprintf("#%d · %s\n%s\n%s\n%s", j.ID, statuses[state], j.Output, j.Dest.Label, msg), nil)
+	return b.result(ctx, j, state, msg)
 }
 func (b *Bot) worker(ctx context.Context) {
 	// Linux nice applies per thread. Keep this worker and its children on a

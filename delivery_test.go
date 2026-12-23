@@ -76,7 +76,7 @@ func TestDirectSend(t *testing.T) {
 	client.SetHTTPClient(&http.Client{Transport: amazonTransport{roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		calls++
 		switch r.URL.Path {
-		case "/GetUploadUrl":
+		case "/import/upload-url":
 			return response(200, `{"uploadUrl":"https://books.s3.amazonaws.com/upload","stkToken":"dummy"}`), nil
 		case "/upload":
 			if r.Method != "PUT" || r.ContentLength != amazonLimit || r.Header.Get("X-ADP-Authentication-Token") != "" {
@@ -88,14 +88,14 @@ func TestDirectSend(t *testing.T) {
 				t.Fatal(n)
 			}
 			return response(200, ""), nil
-		case "/SendToKindle":
+		case "/import/kindle-doc/send-to-kindle":
 			var body struct {
 				TargetDevices    []string
 				Archive          bool
 				DocumentMetadata struct{ InputFormat, Title string }
 			}
 			must(t, json.NewDecoder(r.Body).Decode(&body))
-			if len(body.TargetDevices) != 1 || body.TargetDevices[0] != "PW12" || !body.Archive || body.DocumentMetadata.InputFormat != "PDF" || body.DocumentMetadata.Title != "Том 1" {
+			if len(body.TargetDevices) != 1 || body.TargetDevices[0] != "PW12" || !body.Archive || body.DocumentMetadata.InputFormat != "pdf" || body.DocumentMetadata.Title != "Том 1" {
 				t.Fatal(body)
 			}
 			return response(200, `{"sku":"test"}`), nil

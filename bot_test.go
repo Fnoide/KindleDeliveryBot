@@ -155,14 +155,22 @@ func TestBot(t *testing.T) {
 		case "/file":
 			io.WriteString(w, "book")
 		default:
-			if r.URL.Path == "/sendMessage" {
-				var p struct{ Text string }
+			if r.URL.Path == "/sendMessage" || r.URL.Path == "/editMessageText" {
+				var p struct {
+					Text string
+					ID   int64 `json:"message_id"`
+				}
 				if e := json.NewDecoder(r.Body).Decode(&p); e != nil {
 					t.Error(e)
 				}
 				mu.Lock()
+				if len(replies) == 0 && r.URL.Path != "/sendMessage" || len(replies) > 0 && (r.URL.Path != "/editMessageText" || p.ID != 123) {
+					t.Error("not a single panel", r.URL.Path, p.ID)
+				}
 				replies = append(replies, p.Text)
 				mu.Unlock()
+				io.WriteString(w, `{"ok":true,"result":{"message_id":123}}`)
+				return
 			}
 			io.WriteString(w, `{"ok":true,"result":true}`)
 		}
@@ -180,7 +188,7 @@ func TestBot(t *testing.T) {
 	mu.Unlock()
 	must(t, b.handle(t.Context(), Update{Message: msg}))
 	click := func(data string) Prefs {
-		raw := fmt.Sprintf(`{"update_id":10,"callback_query":{"data":"%s","from":{"id":7},"message":{"chat":{"id":7,"type":"private"}}}}`, data)
+		raw := fmt.Sprintf(`{"update_id":10,"callback_query":{"data":"%s","from":{"id":7},"message":{"message_id":123,"chat":{"id":7,"type":"private"}}}}`, data)
 		var u Update
 		must(t, json.Unmarshal([]byte(raw), &u))
 		must(t, b.handle(t.Context(), u))
@@ -188,18 +196,54 @@ func TestBot(t *testing.T) {
 		must(t, e)
 		return p
 	}
-	p := click("target:" + choice.Target)
-	p = click("mode:" + p.Nonce + ":auto")
-	p = click("save:" + p.Nonce)
+	msg.Document = &Doc{"file", "Привет.fb2", 4, ""}
+	must(t, b.handle(t.Context(), Update{ID: 20, Message: msg}))
+	p, e := s.prefs(7)
+	must(t, e)
+	if p.Draft == 0 || !strings.Contains(p.Text, "FB2") {
+		t.Fatal(p)
+	}
+	if _, err := s.claim(); err != sql.ErrNoRows {
+		t.Fatal("unconfirmed book was sent")
+	}
+	must(t, s.recover())
+	p = click("kind:" + p.Nonce + ":book")
+	if len(p.Rows) != 2 || p.Rows[0][0].Label != "EPUB · преобразовать" {
+		t.Fatal(p)
+	}
+	p = click("format:" + p.Nonce + ":epub")
+	p = click("star:" + p.Nonce + ":" + choice.Target)
 	if len(p.Favorites) != 1 {
 		t.Fatal(p)
 	}
-	msg.Document = &Doc{"file", "Привет.epub", 4, ""}
-	must(t, b.handle(t.Context(), Update{ID: 20, Message: msg}))
+	send := "send:" + p.Nonce + ":" + choice.Target
+	p = click(send)
+	click(send)
 	j, e := s.claim()
 	must(t, e)
 	if j.Output != "Привет.epub" {
 		t.Fatal(j)
+	}
+	if _, err := s.claim(); err != sql.ErrNoRows {
+		t.Fatal("double submission")
+	}
+	must(t, s.finish(j, "failed", "Ошибка", 0))
+	must(t, b.result(t.Context(), j, "failed", "Ошибка"))
+	msg.Document = &Doc{"file2", "Том.cbz", 4, ""}
+	must(t, b.handle(t.Context(), Update{ID: 21, Message: msg}))
+	must(t, b.result(t.Context(), j, "failed", "Ошибка"))
+	p, e = s.prefs(7)
+	must(t, e)
+	if !strings.Contains(p.Text, "Том.cbz") || !strings.Contains(p.Text, "Ошибка") {
+		t.Fatal(p)
+	}
+	p = click("kind:" + p.Nonce + ":manga")
+	if !strings.Contains(p.Rows[1][0].Label, "справа") {
+		t.Fatal(p)
+	}
+	click("cancel:" + p.Nonce)
+	if _, err := s.claim(); err != sql.ErrNoRows {
+		t.Fatal("unexpected claim")
 	}
 	click("stats")
 	mu.Lock()

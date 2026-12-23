@@ -110,6 +110,18 @@ return view.extend({
 		]);
 		function bar() { return E('div', { 'class': 'bar' }, Array.from(arguments)); }
 		function note(msg) { return E('p', { 'class': 'hint', 'role': 'status' }, msg || ''); }
+		const secure = window.location.protocol === 'https:';
+		if (!secure) {
+			const port = Number(current.https_port) || 443;
+			const address = new URL(window.location.href);
+			address.protocol = 'https:';
+			address.port = port === 443 ? '' : String(port);
+			address.search = address.hash = address.username = address.password = '';
+			const hint = section('Защищённое подключение');
+			hint.append(note('Откройте эту страницу по HTTPS перед вводом токена Telegram и привязкой Amazon. Может потребоваться повторный вход в LuCI.'),
+				E('a', { 'class':'btn cbi-button cbi-button-positive', 'href':address.href, 'referrerpolicy':'no-referrer' }, 'Открыть LuCI по HTTPS'));
+			root.appendChild(hint);
+		}
 		const health = E('strong', { 'class': 'status' });
 		const commands = bar();
 		const uploadPage = E('fieldset'), configPage = E('fieldset');
@@ -125,42 +137,72 @@ return view.extend({
 		const send = section('Отправить через Amazon');
 		const blocked = note('Завершите настройку и запустите службу, чтобы отправлять книги.');
 		const saved = cfg.targets || {};
-		const target = choice(send, 'Получатель', Object.keys(saved).map(function(id) { return [id, saved[id].label]; }));
-		const format = choice(send, 'Обработка', [['auto','Авто · целые страницы'],['comic','Комикс · PDF слева направо'],['manga','Манга · PDF справа налево'],['epub','EPUB · слева направо'],['mangaepub','Манга · EPUB справа налево'],['keep','Без конвертации на NanoPi']]);
 		const file = field(send, 'Книга или том', E('input', { 'type': 'file' }),
 			'До ' + cfg.max_local_mb + ' МиБ на входе. Готовая книга для Amazon — до 200 МБ.');
+		const kind = choice(send, 'Тип издания', [['','Выберите тип'],['book','Книга'],['manga','Манга'],['comic','Комикс']]);
+		const format = choice(send, 'Формат', []);
+		const info = note('Выберите файл, затем укажите тип издания.');
+		send.appendChild(info);
+		const target = choice(send, 'Получатель', Object.keys(saved).map(function(id) { return [id, saved[id].label]; }));
+		let generation = 0;
+		kind.disabled = format.disabled = target.disabled = true;
+		async function updateFormats() {
+			const currentRequest = ++generation, f = file.files[0];
+			format.replaceChildren();
+			format.disabled = target.disabled = true;
+			kind.disabled = !f;
+			info.textContent = f ? 'Выберите тип издания.' : 'Сначала выберите файл.';
+			if (!f || !kind.value) return;
+			info.textContent = 'Подбираем форматы…';
+			try {
+				const result = await call('formats', {name:f.name, size:f.size, kind:kind.value});
+				if (currentRequest !== generation) return;
+				(result.formats || []).forEach(function(o) {
+					format.appendChild(E('option', {value:o.callback_data}, o.text));
+				});
+				format.disabled = target.disabled = !format.children.length;
+				info.textContent = result.hint;
+			} catch(e) { if (currentRequest === generation) info.textContent = e.message; }
+		}
+		file.addEventListener('change', function() { kind.value = ''; feedback.textContent = ''; updateFormats(); });
+		kind.addEventListener('change', updateFormats);
 		const progress = E('progress', { 'max': '1' });
 		progress.hidden = true;
 		const feedback = note();
 		async function sendFile() {
 			const f = file.files[0];
-			if (!f || !target.value) throw new Error('Выберите файл и Kindle.');
+			if (!f || !target.value || format.disabled || !format.value) throw new Error('Выберите файл, тип издания, формат и Kindle.');
 			const params = { choice: { target: target.value, mode: format.value }, size: f.size, name: f.name };
-			const task = await call('prepare', params);
-			params.id = task.id;
-			progress.hidden = false; progress.value = 0;
-			file.disabled = target.disabled = format.disabled = true;
-			feedback.textContent = 'Загрузка на NanoPi…';
+			file.disabled = kind.disabled = target.disabled = format.disabled = true;
 			try {
+				const task = await call('prepare', params);
+				params.id = task.id;
+				progress.hidden = false; progress.value = 0;
+				feedback.textContent = 'Загрузка на NanoPi…';
 				await upload(f, task.path, progress);
 				feedback.textContent = 'Добавление в очередь…';
 				const result = await call('upload', params);
 				feedback.textContent = 'Задание №' + result.job + ' в очереди. Результат придёт первому пользователю Telegram из настроек. История доступна по /queue.';
 				file.value = '';
+				kind.value = '';
+				updateFormats();
 			} catch (e) {
+				if (!params.id) throw e;
 				call('discard', params).catch(function() {});
 				feedback.textContent = 'Не удалось подтвердить добавление. Перед повтором проверьте /queue.';
 				throw e;
 			} finally {
 				progress.hidden = true;
-				file.disabled = target.disabled = format.disabled = false;
+				file.disabled = false;
+				kind.disabled = target.disabled = format.disabled = !kind.value;
 			}
 		}
-		send.append(note('Авто сохраняет EPUB и PDF. Для архивов «Авто» сохраняет целые страницы в PDF. Остальные режимы конвертации архивов делят горизонтальные страницы пополам. Книга попадёт в облачную библиотеку Amazon.'),
+		send.append(note('Книга попадёт в облачную библиотеку Amazon.'),
 			bar(button('Отправить', sendFile, 'cbi-button-apply')), progress, feedback);
 		uploadPage.append(blocked, send);
 		const telegram = section('1. Telegram');
 		const token = text(telegram, 'Токен от BotFather', '', 'Сохранённый токен можно оставить без изменений.', 'password');
+		token.disabled = !secure;
 		token.placeholder = state.has_token ? 'Токен сохранён' : 'Вставьте токен';
 		const users = text(telegram, 'Ваш Telegram ID', (cfg.allowed_users || []).filter(Boolean).join(', '),
 			'Несколько ID через запятую. Каждый из них сможет отправлять книги на все выбранные устройства.');
@@ -178,7 +220,7 @@ return view.extend({
 			apiStatus.textContent = (s.manual ? 'Подключён внешний локальный API.' :
 				s.managed ? 'Локальный API · ' + (s.running ? 'сервер работает' : 'сервер остановлен') :
 				'Облачный API · загрузка до 20 МБ') + (s.message ? '\n' + s.message : '');
-			app.disabled = s.busy || s.manual || !state.has_token || !Object.keys(saved).length;
+			app.disabled = !secure || s.busy || s.manual || !state.has_token || !Object.keys(saved).length;
 			launch.textContent = s.managed ? 'Повторить подключение' : 'Установить и подключить';
 			back.hidden = !s.managed;
 			apiID.placeholder = apiHash.placeholder = s.saved ? 'Сохранено · оставьте оба поля пустыми' : '';
@@ -284,6 +326,7 @@ return view.extend({
 				await showAccount(reply.account)();
 			}, 'cbi-button-positive'), button('Отмена', function() { signIn.replaceChildren(); })));
 		}, 'cbi-button-action');
+		begin.disabled = !secure;
 		amazon.append(accounts, bar(begin), signIn);
 		const storage = section('3. Хранилище');
 		const dir = text(storage, 'Папка на NanoPi', state.suggested || cfg.data_dir, 'Предложенная папка создаётся при сохранении. При смене пути очередь не переносится.');

@@ -8,8 +8,38 @@ done
 case "$(uname -m)" in aarch64|arm64) ;; *) echo "ARM64 required"; exit 1 ;; esac
 if [ "${1:-}" = "--deps" ]; then
     apk update
-    if [ ! -f /www/cgi-bin/luci ]; then
-        apk add luci-ssl
+    if [ ! -f /www/cgi-bin/luci ] || [ -x /etc/init.d/uhttpd ]; then
+        reload_web=0
+        # Keep a working OpenSSL/wolfSSL provider. luci-ssl pulls in
+        # libustream-mbedtls, which conflicts with those packages.
+        if [ ! -f /lib/libustream-ssl.so ]; then
+            apk add luci-ssl
+            reload_web=1
+        else
+            if [ ! -f /www/cgi-bin/luci ]; then apk add luci-light; fi
+            if [ ! -x /usr/sbin/px5g ] && [ ! -x /usr/bin/openssl ] && [ ! -s /etc/uhttpd.crt ]; then
+                apk add px5g-mbedtls
+                reload_web=1
+            fi
+        fi
+        if [ -x /etc/init.d/uhttpd ] && uci -q get uhttpd.main >/dev/null; then
+            cert=$(uci -q get uhttpd.main.cert || echo /etc/uhttpd.crt)
+            if [ ! -s "$cert" ]; then reload_web=1; fi
+            # Never replace custom listeners, commit pending user changes
+            # or create a new wildcard HTTPS binding.
+            if [ -z "$(uci -q get uhttpd.main.listen_https || true)" ] && [ -z "$(uci -q changes uhttpd)" ]; then
+                lan=$(uci -q get network.lan.ipaddr || true)
+                lan=${lan%%/*}
+                if echo "$lan" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$' && [ "$lan" != 0.0.0.0 ]; then
+                    uci add_list "uhttpd.main.listen_https=$lan:443"
+                    uci commit uhttpd
+                    reload_web=1
+                else
+                    echo "Set a LAN HTTPS listener in /etc/config/uhttpd to link Amazon."
+                fi
+            fi
+            if [ "$reload_web" = 1 ] && /etc/init.d/uhttpd running; then /etc/init.d/uhttpd restart; fi
+        fi
     fi
     apk add ca-bundle curl luci-base rpcd cgi-io
 fi
