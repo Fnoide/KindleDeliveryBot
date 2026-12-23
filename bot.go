@@ -86,7 +86,7 @@ func (c *chat) command(cmd string) (string, Rows, error) {
 	case "/id":
 		return fmt.Sprintf("Ваш Telegram ID — %d", c.uid), Rows{home}, nil
 	case "/help":
-		return "Прикрепите книгу документом в этом чате. После выбора формата можно прикрепить свою обложку. Кнопка с названием Kindle отправляет файл. Звезда закрепляет устройство в начале списка.\n\n/queue — черновики, история и повтор\n/inbox — выбрать файл на NanoPi\n/stats — ресурсы NanoPi\n/cancel — удалить текущий черновик", Rows{queueButton, home}, nil
+		return "Прикрепите книгу документом в этом чате. После выбора формата можно прикрепить свою обложку. Кнопка с названием Kindle отправляет файл. Звезда закрепляет устройство в начале списка.\n\n/start — вернуть меню в конец чата\n/queue — черновики, история и повтор\n/inbox — выбрать файл на NanoPi\n/stats — ресурсы NanoPi\n/cancel — удалить текущий черновик", Rows{queueButton, home}, nil
 	}
 	return "Прикрепите книгу, мангу или комикс как документ.", Rows{queueButton, home}, nil
 }

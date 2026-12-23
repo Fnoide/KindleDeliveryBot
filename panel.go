@@ -32,6 +32,29 @@ func (c *chat) present(text string, rows Rows) error {
 	return e
 }
 
+// A successful edit (including "message is not modified") cannot tell us
+// whether this menu is still visible to the user. An explicit /start is
+// the recovery path. Keep the old panel usable until the new one is saved.
+func (c *chat) reopenPanel() error {
+	oldID, oldText := c.p.Panel, c.p.Text
+	text, rows, err := c.command("/start")
+	if err != nil {
+		return err
+	}
+	id, err := c.api.panel(c.ctx, c.uid, 0, text, rows)
+	if err != nil {
+		return err
+	}
+	c.p.Panel, c.p.Text, c.p.Rows = id, text, rows
+	if err := c.save(c.uid, c.p); err != nil {
+		return err
+	}
+	if oldID > 0 && oldID != id && oldText != "" {
+		c.api.retirePanel(c.ctx, c.uid, oldID, oldText)
+	}
+	return nil
+}
+
 func (b *Bot) handle(ctx context.Context, u Update) error {
 	m := u.Message
 	id := m.From.ID
@@ -79,6 +102,13 @@ func (b *Bot) handle(ctx context.Context, u Update) error {
 		return nil
 	} else {
 		cmd := strings.TrimSpace(m.Text)
+		// Also accept Telegram deep links and /start@bot in private chats.
+		if words := strings.Fields(cmd); len(words) > 0 {
+			name, _, _ := strings.Cut(words[0], "@")
+			if name == "/start" {
+				return c.reopenPanel()
+			}
+		}
 		text, rows, e = c.command(cmd)
 	}
 	if e != nil {

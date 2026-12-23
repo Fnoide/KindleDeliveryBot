@@ -109,7 +109,15 @@ func TestPanelFallback(t *testing.T) {
 		send, failed bool
 	}{
 		{400, "Bad Request: message to edit not found", true, false},
+		{400, "Bad Request: MESSAGE_ID_INVALID", true, false},
+		{400, "Bad Request: MESSAGE_NOT_FOUND", true, false},
+		{400, "Bad Request: message can't be edited", true, false},
+		{400, "Bad Request: MESSAGE_EDIT_TIME_EXPIRED", true, false},
+		{400, "Bad Request: MESSAGE_NOT_MODIFIED", false, false},
 		{400, "Bad Request: message is not modified", false, false},
+		{400, "Bad Request: message is too long", false, true},
+		{403, "Forbidden: bot was blocked by the user", false, true},
+		{502, "Bad Gateway", false, true},
 		{429, "Too Many Requests", false, true},
 	} {
 		sent := 0

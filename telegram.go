@@ -90,11 +90,13 @@ func (t *Telegram) call(ctx context.Context, method string, params Params, out a
 	}
 	e = json.NewDecoder(io.LimitReader(resp.Body, 8*mib)).Decode(&reply)
 	if e == nil && !reply.OK && method == "editMessageText" && resp.StatusCode == 400 {
-		desc := strings.ToLower(reply.Description)
+		desc := strings.ReplaceAll(strings.ToLower(reply.Description), "_", " ")
 		switch {
-		case strings.Contains(desc, "message is not modified"):
+		case strings.Contains(desc, "message is not modified"), strings.Contains(desc, "message not modified"):
 			return nil
-		case strings.Contains(desc, "message to edit not found"), strings.Contains(desc, "message can't be edited"), strings.Contains(desc, "message_id_invalid"):
+		case strings.Contains(desc, "message to edit not found"), strings.Contains(desc, "message not found"),
+			strings.Contains(desc, "message can't be edited"), strings.Contains(desc, "message id invalid"),
+			strings.Contains(desc, "message edit time expired"):
 			return errPanelMissing
 		}
 	}
@@ -125,6 +127,22 @@ func (t *Telegram) panel(ctx context.Context, uid, id int64, text string, rows R
 	}
 	return sent.ID, nil
 }
+
+// Best effort only. Remove the keyboard first so even an old message that
+// Telegram won't delete has no live-looking controls. Never delete by ID
+// alone: verify that we could edit the previous bot menu in this chat.
+func (t *Telegram) retirePanel(ctx context.Context, uid, id int64, text string) {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	var old Message
+	args := Params{"chat_id": uid, "message_id": id, "reply_markup": Params{"inline_keyboard": Rows{}}}
+	if err := t.call(ctx, "editMessageReplyMarkup", args, &old); err != nil ||
+		old.ID != id || old.Chat.ID != uid || old.Text != text {
+		return
+	}
+	_ = t.call(ctx, "deleteMessage", Params{"chat_id": uid, "message_id": id}, nil)
+}
+
 func (t *Telegram) send(ctx context.Context, uid int64, text string, rows Rows) error {
 	p := Params{"chat_id": uid, "text": text}
 	if len(rows) > 0 {
