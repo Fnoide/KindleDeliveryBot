@@ -50,11 +50,18 @@ const rpc = {
 			}
 			if (a === 'devices') return {targets:{reader:{label:'PW12',serial:'one-device',account:'one'}}};
 			if (a === 'formats') {
+				const spreads=[{text:'Половины + целиком',callback_data:'both'}];
+				const directions=[{text:'Справа налево',callback_data:'rtl'}];
+				if(!p.spread)return {spreads,hint:'spread'};
+				assert.equal(p.spread,'both');
+				if(p.kind==='comic')return {spreads,formats:[{text:'PDF',callback_data:'pdf-both-ltr'}],hint:'test'};
 				assert.equal(p.kind,'manga');
-				return {formats:[{text:'PDF · целые страницы',callback_data:'auto'}],hint:'test'};
+				if(!p.direction)return {spreads,directions,hint:'direction'};
+				assert.equal(p.direction,'rtl');
+				return {spreads,directions,formats:[{text:'PDF',callback_data:'pdf-both-rtl'}],hint:'test'};
 			}
 			if (a === 'prepare') {
-				assert.equal(p.choice.mode,'auto');
+				assert.equal(p.choice.mode,'pdf-both-rtl');
 				assert.equal(p.size,180000000);
 				assert.equal(p.choice.target,'reader');
 				return {id:'upload-id', path:'/path/book.part'};
@@ -101,14 +108,27 @@ async function click(label) {
 	nodes.length=0;
 	view.render(await view.load());
 	const file=nodes.find(n=>n.opts.type==='file');
-	const [kind, format]=nodes.filter(n=>n.tag==='select');
+	const [kind, spread, direction, format]=nodes.filter(n=>n.tag==='select');
 	file.files=[{name:'manga.cbz',size:180000000}];
 	file.onchange();
 	assert.equal(format.disabled,true);
+	kind.value='comic';
+	await kind.onchange();
+	assert.equal(format.disabled,true);
+	spread.value='both';
+	await spread.onchange();
+	assert.equal(format.value,'pdf-both-ltr');
 	kind.value='manga';
 	await kind.onchange();
+	assert.equal(spread.value,'');
+	assert.equal(format.disabled,true);
+	spread.value='both';
+	await spread.onchange();
+	assert.equal(format.disabled,true);
+	direction.value='rtl';
+	await direction.onchange();
 	assert.equal(format.disabled,false);
-	assert.equal(format.value,'auto');
+	assert.equal(format.value,'pdf-both-rtl');
 	await click('Отправить');
 	assert.deepEqual(events.slice(-2),['prepare','upload']);
 	await click('Проверить состояние');

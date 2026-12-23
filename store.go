@@ -38,6 +38,8 @@ type Prefs struct {
 	Nonce     string            `json:"nonce"`
 	Draft     int64             `json:"draft,omitempty"`
 	Kind      string            `json:"kind,omitempty"`
+	Spread    string            `json:"spread,omitempty"`
+	Direction string            `json:"direction,omitempty"`
 	Panel     int64             `json:"panel,omitempty"`
 	Text      string            `json:"text,omitempty"`
 	Rows      Rows              `json:"rows,omitempty"`
@@ -159,7 +161,7 @@ func (s *Store) enqueue(uid, event int64, x Choice, name string, size int64, cop
 		if e != nil {
 			return 0, e
 		}
-		if output == name && size > amazonLimit {
+		if _, layout := parseLayout(x.Mode); !layout && output == name && size > amazonLimit {
 			return 0, errTooBig
 		}
 	}
@@ -289,7 +291,7 @@ func (s *Store) submit(uid, id int64, x Choice) (string, error) {
 	if e != nil {
 		return "", e
 	}
-	if output == name && size > amazonLimit {
+	if _, layout := parseLayout(x.Mode); !layout && output == name && size > amazonLimit {
 		return "", errTooBig
 	}
 	raw, _ := json.Marshal(dest)

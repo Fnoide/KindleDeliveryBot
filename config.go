@@ -140,6 +140,12 @@ func cleanName(name string) (string, error) {
 }
 func plan(name, mode string) (string, error) {
 	ext := extension(name)
+	if l, ok := parseLayout(mode); ok {
+		if !in(ext, comics+" mobi epub") && !(ext == "pdf" && l.format == "pdf") {
+			return "", errLayout
+		}
+		return name[:len(name)-len(ext)] + l.format, nil
+	}
 	switch mode {
 	case "auto", "keep", "epub", "comic", "manga", "mangaepub":
 	default:
@@ -155,7 +161,7 @@ func plan(name, mode string) (string, error) {
 		if in(ext, "epub pdf") {
 			return name, nil
 		}
-		return "", errors.New("Деление разворотов доступно для CBZ, CBR, CB7. Для MOBI, AZW3 и KFX выберите EPUB")
+		return "", errors.New("Для этого файла выберите тип издания и параметры разворотов заново")
 	}
 	target := "epub"
 	if in(ext, comics) && mode != "epub" && mode != "mangaepub" {

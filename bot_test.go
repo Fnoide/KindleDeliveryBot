@@ -238,7 +238,30 @@ func TestBot(t *testing.T) {
 		t.Fatal(p)
 	}
 	p = click("kind:" + p.Nonce + ":manga")
-	if !strings.Contains(p.Rows[1][0].Label, "справа") {
+	if !strings.Contains(p.Rows[0][0].Label, "90°") {
+		t.Fatal(p)
+	}
+	p = click("spread:" + p.Nonce + ":both")
+	if !strings.Contains(p.Rows[0][0].Label, "Справа") {
+		t.Fatal(p)
+	}
+	p = click("direction:" + p.Nonce + ":rtl")
+	p = click("format:" + p.Nonce + ":pdf-both-rtl")
+	if !strings.Contains(p.Text, "справа налево") {
+		t.Fatal(p)
+	}
+	p = click("back:" + p.Nonce)
+	p = click("layoutback:" + p.Nonce)
+	p = click("direction:" + p.Nonce + ":ltr")
+	if p.Rows[1][0].Data != "format:"+p.Nonce+":epub-both-ltr" {
+		t.Fatal(p)
+	}
+	p = click("layoutback:" + p.Nonce)
+	p = click("layoutback:" + p.Nonce)
+	p = click("again:" + p.Nonce)
+	p = click("kind:" + p.Nonce + ":comic")
+	p = click("spread:" + p.Nonce + ":both")
+	if p.Rows[0][0].Data != "format:"+p.Nonce+":pdf-both-ltr" {
 		t.Fatal(p)
 	}
 	click("cancel:" + p.Nonce)

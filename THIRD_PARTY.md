@@ -8,6 +8,10 @@
 
 Тексты лицензий поставляются в каталоге bin. Команды для сборки находятся в tools/bundle.sh. Список модулей бота и их версии приведены в go.mod и go.sum. Docker-образ Calibre в архив не входит.
 
+## Вёрстка комиксов
+
+Для обработки PDF используется github.com/benoitkugler/pdf v0.0.18 с pstokenizer v1.0.1 и github.com/hhrutter/lzw v1.0.0. Разбор HTML использует golang.org/x/net, обработка сканов и шрифта Go Regular — golang.org/x/image. Уведомления и лицензии находятся в [licenses](licenses/).
+
 ## Клиент Send to Kindle
 
 Каталог [internal/stk](internal/stk) содержит адаптированный клиент [cyrgim/stk v0.1.0](https://github.com/cyrgim/stk/tree/v0.1.0). Регистрация и формат сохранённых данных совместимы с предыдущей версией. Операции Kindle Docs адаптированы по [stkclient v0.3.0](https://github.com/maxdjohnson/stkclient/tree/v0.3.0).

@@ -140,23 +140,41 @@ return view.extend({
 		const file = field(send, 'Книга или том', E('input', { 'type': 'file' }),
 			'До ' + cfg.max_local_mb + ' МиБ на входе. Готовая книга для Amazon — до 200 МБ.');
 		const kind = choice(send, 'Тип издания', [['','Выберите тип'],['book','Книга'],['manga','Манга'],['comic','Комикс']]);
+		const spreadRow = E('div'), directionRow = E('div');
+		const spread = choice(spreadRow, 'Горизонтальные страницы', []);
+		const direction = choice(directionRow, 'Направление чтения', []);
+		spreadRow.hidden = directionRow.hidden = true;
+		send.append(spreadRow, directionRow);
 		const format = choice(send, 'Формат', []);
 		const info = note('Выберите файл, затем укажите тип издания.');
 		send.appendChild(info);
 		const target = choice(send, 'Получатель', Object.keys(saved).map(function(id) { return [id, saved[id].label]; }));
 		let generation = 0;
 		kind.disabled = format.disabled = target.disabled = true;
+		function options(row, select, items, placeholder) {
+			const currentValue = select.value;
+			row.hidden = !items || !items.length;
+			select.replaceChildren(E('option', {value:''}, placeholder));
+			(items || []).forEach(function(o) {
+				select.appendChild(E('option', {value:o.callback_data}, o.text));
+			});
+			select.value = (items || []).some(function(o) { return currentValue === o.callback_data; }) ? currentValue : '';
+		}
 		async function updateFormats() {
 			const currentRequest = ++generation, f = file.files[0];
 			format.replaceChildren();
 			format.disabled = target.disabled = true;
 			kind.disabled = !f;
+			if (!kind.value) spreadRow.hidden = directionRow.hidden = true;
+			if (!spread.value) directionRow.hidden = true;
 			info.textContent = f ? 'Выберите тип издания.' : 'Сначала выберите файл.';
 			if (!f || !kind.value) return;
 			info.textContent = 'Подбираем форматы…';
 			try {
-				const result = await call('formats', {name:f.name, size:f.size, kind:kind.value});
+				const result = await call('formats', {name:f.name, size:f.size, kind:kind.value, spread:spread.value || '', direction:direction.value || ''});
 				if (currentRequest !== generation) return;
+				options(spreadRow, spread, result.spreads, 'Выберите способ');
+				options(directionRow, direction, result.directions, 'Выберите направление');
 				(result.formats || []).forEach(function(o) {
 					format.appendChild(E('option', {value:o.callback_data}, o.text));
 				});
@@ -164,8 +182,15 @@ return view.extend({
 				info.textContent = result.hint;
 			} catch(e) { if (currentRequest === generation) info.textContent = e.message; }
 		}
-		file.addEventListener('change', function() { kind.value = ''; feedback.textContent = ''; updateFormats(); });
-		kind.addEventListener('change', updateFormats);
+		function resetLayout() {
+			spread.value = direction.value = '';
+			spreadRow.hidden = directionRow.hidden = true;
+			return updateFormats();
+		}
+		file.addEventListener('change', function() { kind.value = ''; feedback.textContent = ''; return resetLayout(); });
+		kind.addEventListener('change', resetLayout);
+		spread.addEventListener('change', function() { direction.value = ''; directionRow.hidden = true; return updateFormats(); });
+		direction.addEventListener('change', updateFormats);
 		const progress = E('progress', { 'max': '1' });
 		progress.hidden = true;
 		const feedback = note();
@@ -173,7 +198,7 @@ return view.extend({
 			const f = file.files[0];
 			if (!f || !target.value || format.disabled || !format.value) throw new Error('Выберите файл, тип издания, формат и Kindle.');
 			const params = { choice: { target: target.value, mode: format.value }, size: f.size, name: f.name };
-			file.disabled = kind.disabled = target.disabled = format.disabled = true;
+			file.disabled = kind.disabled = spread.disabled = direction.disabled = target.disabled = format.disabled = true;
 			try {
 				const task = await call('prepare', params);
 				params.id = task.id;
@@ -185,7 +210,7 @@ return view.extend({
 				feedback.textContent = 'Задание №' + result.job + ' в очереди. Результат придёт первому пользователю Telegram из настроек. История доступна по /queue.';
 				file.value = '';
 				kind.value = '';
-				updateFormats();
+				resetLayout();
 			} catch (e) {
 				if (!params.id) throw e;
 				call('discard', params).catch(function() {});
@@ -193,7 +218,7 @@ return view.extend({
 				throw e;
 			} finally {
 				progress.hidden = true;
-				file.disabled = false;
+				file.disabled = spread.disabled = direction.disabled = false;
 				kind.disabled = target.disabled = format.disabled = !kind.value;
 			}
 		}

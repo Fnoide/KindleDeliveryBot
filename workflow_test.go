@@ -79,13 +79,13 @@ func TestDrafts(t *testing.T) {
 }
 func TestOptions(t *testing.T) {
 	for _, tc := range []struct{ name, kind, want string }{
-		{"a.cb7", "manga", "auto manga mangaepub"}, {"a.cbr", "comic", "auto comic epub"},
+		{"a.cb7", "manga", "pdf-both-rtl epub-both-rtl"}, {"a.cbr", "comic", "pdf-both-ltr epub-both-ltr"},
 		{"a.cbz", "book", "auto"}, {"a.fb2.zip", "book", "epub"}, {"a.fb2", "book", "epub"},
-		{"a.txt", "book", "keep epub"}, {"a.epub", "book", "keep"}, {"a.pdf", "manga", "keep"},
-		{"a.mobi", "comic", "epub"}, {"a.doc", "book", "keep"}, {"a.odt", "book", ""},
+		{"a.txt", "book", "keep epub"}, {"a.epub", "book", "keep"}, {"a.pdf", "manga", "pdf-both-rtl"},
+		{"a.mobi", "comic", "pdf-both-ltr epub-both-ltr"}, {"a.mobi", "book", "epub pdf-whole-ltr"}, {"a.doc", "book", "keep"}, {"a.odt", "book", ""},
 	} {
 		var got []string
-		for _, o := range (Config{}).formats(tc.name, tc.kind, 42) {
+		for _, o := range (Config{}).question(tc.name, 42, tc.kind, "both", "rtl").Formats {
 			got = append(got, o.Data)
 			if _, err := plan(tc.name, o.Data); err != nil || strings.Contains(o.Label, "Авто") {
 				t.Fatal(tc, o)
@@ -95,7 +95,7 @@ func TestOptions(t *testing.T) {
 			t.Fatal(tc, got)
 		}
 	}
-	if len((Config{}).formats("file.epub", "book", amazonLimit+1)) != 0 {
+	if len((Config{}).question("file.epub", amazonLimit+1, "book", "", "").Formats) != 0 {
 		t.Fatal("oversize")
 	}
 	if httpsPort("0.0.0.0:8443 [::]:8443") != 8443 || httpsPort("65536") != 443 {

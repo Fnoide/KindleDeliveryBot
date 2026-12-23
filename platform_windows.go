@@ -17,5 +17,6 @@ func freeSpace(dir string) int64 {
 	}
 	return int64(n)
 }
-func priority(n int) error { return nil }
-func systemStats() string  { return "RAM и температура доступны на OpenWrt" }
+func priority(n int) error   { return nil }
+func availableMemory() int64 { return -1 }
+func systemStats() string    { return "RAM и температура доступны на OpenWrt" }

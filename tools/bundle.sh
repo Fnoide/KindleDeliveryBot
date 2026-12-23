@@ -19,7 +19,7 @@ CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld CARGO_PROFILE_RELEASE_LT
 cp "$work/boko/bin/boko" "$bin/"
 cp "$HOME"/.cargo/registry/src/*/boko-0.6.0/LICENSE "$bin/LICENSE-GPL-3.0"
 chmod 755 "$bin/kindlebot" "$bin/go-comic-converter" "$bin/boko" "$bin/fbc"
-cp -R openwrt converter install.sh README.md THIRD_PARTY.md config.example.json "$pkg/"
+cp -R openwrt converter licenses install.sh README.md THIRD_PARTY.md config.example.json "$pkg/"
 for prog in kindlebot fbc boko go-comic-converter; do
     readelf -h "$bin/$prog" | grep AArch64
     if readelf -l "$bin/$prog" | grep INTERP; then echo "Dynamic interpreter: $prog"; exit 1; fi
@@ -32,7 +32,7 @@ for prog in fbc boko go-comic-converter; do
 done
 jq --arg root "$work" '.telegram_token="1:dummy" | .allowed_users=[1] | .data_dir=$root | .tool_dir=($root+"/emulated")' config.example.json > "$work/test.json"
 qemu-aarch64-static "$bin/kindlebot" -config "$work/test.json" test-converter
-CGO_ENABLED=0 KINDLEBOT_TOOLS="$work/emulated" go test -count=1 -run '^(TestLayouts|TestFB2ToKindleDocs)$' .
+CGO_ENABLED=0 KINDLEBOT_TOOLS="$work/emulated" go test -count=1 -run '^(TestLayouts|TestFB2ToKindleDocs|TestMOBIVolume|TestSpreadLayouts|TestPDFRebuild)$' .
 qemu-aarch64-static "$bin/kindlebot" rpc list | jq -e 'has("get") and has("save") and has("control") and has("status")'
 echo '{}' | qemu-aarch64-static "$bin/kindlebot" -config "$work/test.json" rpc call get | jq -e '(.settings | fromjson | .telegram_token) == "" and .has_token'
 tar -C "$work" -czf dist/KindleDeliveryBot-linux-arm64.tar.gz KindleDeliveryBot

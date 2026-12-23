@@ -19,14 +19,16 @@ import (
 // rpcd invokes the plugin once per call. Configuration passes via stdin only.
 // No credentials are returned to LuCI, even to administrators.
 type setupRequest struct {
-	Kind     string   `json:"kind"`
-	Login    apiLogin `json:"login"`
-	Revision string   `json:"revision"`
-	ID       string   `json:"id"`
-	URL      string   `json:"url"`
-	Name     string   `json:"name"`
-	Size     int64    `json:"size"`
-	Choice   Choice   `json:"choice"`
+	Spread    string   `json:"spread"`
+	Direction string   `json:"direction"`
+	Kind      string   `json:"kind"`
+	Login     apiLogin `json:"login"`
+	Revision  string   `json:"revision"`
+	ID        string   `json:"id"`
+	URL       string   `json:"url"`
+	Name      string   `json:"name"`
+	Size      int64    `json:"size"`
+	Choice    Choice   `json:"choice"`
 }
 type rpcRequest struct {
 	Settings string `json:"settings"`
@@ -169,8 +171,8 @@ func rpcCall(ctx context.Context, file, method string, req rpcRequest) (Params, 
 			if kinds[p.Kind] == "" || p.Size <= 0 || p.Size > c.Max*mib {
 				return nil, errors.New("Проверьте тип издания и размер файла")
 			}
-			options := c.formats(name, p.Kind, p.Size)
-			return Params{"formats": options, "hint": formatHint(name, p.Kind, p.Size, options)}, nil
+			q := c.question(name, p.Size, p.Kind, p.Spread, p.Direction)
+			return Params{"formats": q.Formats, "spreads": q.Spreads, "directions": q.Directions, "hint": q.Hint}, nil
 		case "local-status":
 			return localStatus(ctx, file), nil
 		case "local-install", "local-cloud":
@@ -262,7 +264,7 @@ func uploadAction(file, action string, p setupRequest) (Params, error) {
 	if p.Size <= 0 || p.Size > c.Max*mib {
 		return nil, errors.New("Файл пуст или больше лимита исходника")
 	}
-	if output == name && p.Size > amazonLimit {
+	if _, layout := parseLayout(p.Choice.Mode); !layout && output == name && p.Size > amazonLimit {
 		return nil, errTooBig
 	}
 	if action == "prepare" {

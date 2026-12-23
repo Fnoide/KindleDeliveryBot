@@ -17,15 +17,20 @@ func freeSpace(dir string) int64 {
 }
 func priority(n int) error               { return unix.Setpriority(unix.PRIO_PROCESS, 0, n) }
 func runServer(args, env []string) error { return unix.Exec(args[0], args, env) }
-func systemStats() string {
-	mem, temp := "н/д", "н/д"
+func availableMemory() int64 {
 	b, _ := os.ReadFile("/proc/meminfo")
 	for _, s := range strings.Split(string(b), "\n") {
 		var kb int64
 		if _, e := fmt.Sscanf(s, "MemAvailable: %d kB", &kb); e == nil {
-			mem = fmt.Sprintf("%d МиБ", kb/1024)
-			break
+			return kb * 1024
 		}
+	}
+	return -1
+}
+func systemStats() string {
+	mem, temp := "н/д", "н/д"
+	if n := availableMemory(); n >= 0 {
+		mem = fmt.Sprintf("%d МиБ", n/mib)
 	}
 	t, _ := os.ReadFile("/sys/class/thermal/thermal_zone0/temp")
 	if value, e := strconv.ParseFloat(strings.TrimSpace(string(t)), 64); e == nil {

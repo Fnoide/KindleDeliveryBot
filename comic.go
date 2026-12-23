@@ -3,6 +3,7 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"github.com/bodgit/sevenzip"
@@ -59,8 +60,11 @@ func unpackPages(input, dir, ext string, limit int64) ([]pageFile, error) {
 		}
 		cfg, _, e := image.DecodeConfig(f)
 		f.Close()
-		if e != nil || cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > 32000 || cfg.Height > 32000 || int64(cfg.Width)*int64(cfg.Height) > 24000000 {
-			return fmt.Errorf("неверная или слишком большая страница %d", len(pages)+1)
+		if e != nil || cfg.Width <= 0 || cfg.Height <= 0 {
+			return errPages
+		}
+		if cfg.Width > 32000 || cfg.Height > 32000 || int64(cfg.Width)*int64(cfg.Height) > 24000000 {
+			return errResolution
 		}
 		pages = append(pages, pageFile{pageKey(name), p})
 		return nil
@@ -181,14 +185,31 @@ func (p *pdfBook) object(n int) {
 	p.offsets[n] = p.size - p.out.left
 	p.print("%d 0 obj\n", n)
 }
-func (p *pdfBook) add(src image.Image, rect image.Rectangle) error {
+func fitPage(src image.Image, rect image.Rectangle, rotate bool) *image.Gray {
 	width, height := rect.Dx(), rect.Dy()
 	ratio := min(1.0, 1264.0/float64(width), 1680.0/float64(height))
-	width = max(1, int(float64(width)*ratio))
-	height = max(1, int(float64(height)*ratio))
+	if rotate {
+		ratio = min(1680.0/float64(width), 1264.0/float64(height))
+	}
+	width = max(1, int(float64(width)*ratio+0.5))
+	height = max(1, int(float64(height)*ratio+0.5))
 	gray := image.NewGray(image.Rect(0, 0, width, height))
 	draw.Draw(gray, gray.Bounds(), image.White, image.Point{}, draw.Src)
 	draw.ApproxBiLinear.Scale(gray, gray.Bounds(), src, rect, draw.Over, nil)
+	if !rotate {
+		return gray
+	}
+	// Rotate after scaling. This bounds both rotation buffers to screen size.
+	out := image.NewGray(image.Rect(0, 0, height, width))
+	for y := 0; y < height; y++ {
+		for x := 0; x < width; x++ {
+			out.Pix[x*out.Stride+height-y-1] = gray.Pix[y*gray.Stride+x]
+		}
+	}
+	return out
+}
+func (p *pdfBook) add(gray *image.Gray) error {
+	width, height := gray.Bounds().Dx(), gray.Bounds().Dy()
 	var buf bytes.Buffer
 	if e := jpeg.Encode(&buf, gray, &jpeg.Options{Quality: 88}); e != nil {
 		return e
@@ -205,49 +226,40 @@ func (p *pdfBook) add(src image.Image, rect image.Rectangle) error {
 	p.print("<< /Length %d >>\nstream\n%sendstream\nendobj\n", len(payload), payload)
 	return p.err
 }
-func (p *pdfBook) page(file string, mode string) error {
-	f, e := os.Open(file)
-	if e != nil {
-		return e
-	}
-	img, _, e := image.Decode(f)
-	f.Close()
-	if e != nil {
-		return e
-	}
-	a := img.Bounds()
-	// A landscape illustration is not necessarily a two-page spread.
-	if a.Dx() <= a.Dy() || (mode != "comic" && mode != "manga") {
-		return p.add(img, a)
-	}
-	b := a
-	b.Min.X = a.Min.X + a.Dx()/2
-	a.Max.X = b.Min.X
-	if mode == "manga" {
-		a, b = b, a
-	}
-	if e = p.add(img, a); e != nil {
-		return e
-	}
-	return p.add(img, b)
-}
-func makePDF(pages []pageFile, w *bounded, mode string) error {
-	p := pdfBook{out: w, size: w.left, offsets: make([]int64, 3)}
+
+func newPDF(w *bounded, direction string) *pdfBook {
+	p := &pdfBook{out: w, size: w.left, offsets: make([]int64, 3)}
 	p.write([]byte("%PDF-1.4\n%\xe2\xe3\xcf\xd3\n"))
 	p.object(1)
-	p.print("<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
-	for _, page := range pages {
-		if e := p.page(page.file, mode); e != nil {
-			return e
-		}
+	dir := "L2R"
+	if direction == "rtl" {
+		dir = "R2L"
 	}
+	p.print("<< /Type /Catalog /Pages 2 0 R /PageLayout /SinglePage /ViewerPreferences << /Direction /%s >> >>\nendobj\n", dir)
+	return p
+}
+func makePDF(pages []pageFile, w *bounded, mode string) error {
+	l := scanLayout{"pdf", "whole", "ltr"}
+	if mode == "comic" || mode == "manga" {
+		l.spread = "split"
+	}
+	if mode == "manga" {
+		l.direction = "rtl"
+	}
+	r := renderer{ctx: context.Background(), layout: l, sink: newPDF(w, l.direction)}
+	if e := r.files(pages); e != nil {
+		return e
+	}
+	return r.finish()
+}
+func (p *pdfBook) finish() error {
 	p.object(2)
 	p.print("<< /Type /Pages /Count %d /Kids [", (len(p.offsets)-3)/3)
 	for i := 3; i < len(p.offsets); i += 3 {
 		p.print("%d 0 R ", i)
 	}
 	p.print("] >>\nendobj\n")
-	pos := p.size - w.left
+	pos := p.size - p.out.left
 	p.print("xref\n0 %d\n0000000000 65535 f \n", len(p.offsets))
 	for _, off := range p.offsets[1:] {
 		p.print("%010d 00000 n \n", off)

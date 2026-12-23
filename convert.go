@@ -69,6 +69,9 @@ func extractFB2(src, output string, maxBytes int64) error {
 }
 func (c Config) native(ctx context.Context, j Job, input, out, dir string) error {
 	src, target := extension(j.Source), extension(j.Output)
+	if l, ok := parseLayout(j.Mode); ok {
+		return c.renderVolume(ctx, j, input, out, dir, l)
+	}
 	switch {
 	case in(src, "fb2 fb2.zip fbz") && in(target, "azw3 epub"):
 		if src != "fb2" {
@@ -82,6 +85,8 @@ func (c Config) native(ctx context.Context, j Job, input, out, dir string) error
 			target = "epub3"
 		}
 		return c.command(ctx, dir, "fbc", "convert", "--to", target, "--output-file", out, input)
+	case src == "mobi" && target == "epub":
+		return c.importMOBI(ctx, input, out, dir)
 	case in(src, "epub azw3 mobi kfx txt") && in(target, "epub azw3"):
 		return c.command(ctx, dir, "boko", "convert", input, out)
 	case in(src, comics):
@@ -204,7 +209,8 @@ func validOutput(file, ext string, limit int64) error {
 }
 func (c Config) convert(ctx context.Context, j Job, folder string) (string, error) {
 	src := filepath.Join(folder, "source")
-	if j.Source == j.Output {
+	_, layout := parseLayout(j.Mode)
+	if j.Source == j.Output && !layout {
 		return src, nil
 	}
 	cached := filepath.Join(folder, "converted")
@@ -239,7 +245,7 @@ func (c Config) convert(ctx context.Context, j Job, folder string) (string, erro
 	if e == nil {
 		e = validOutput(out, ext, c.Max*mib)
 	}
-	if e != nil && c.Image != "" && ctx.Err() == nil && in(ext, "epub azw3") {
+	if e != nil && !layout && c.Image != "" && ctx.Err() == nil && in(ext, "epub azw3") {
 		os.Remove(out)
 		if fallback := c.calibre(ctx, j, input, out, work); fallback != nil {
 			return "", fmt.Errorf("%v; %w", e, fallback)

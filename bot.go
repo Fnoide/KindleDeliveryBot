@@ -53,6 +53,7 @@ func (c *chat) reset() {
 	c.p.Choice = Choice{}
 	c.p.Draft = 0
 	c.p.Kind = ""
+	c.p.Spread, c.p.Direction = "", ""
 	c.p.Nonce = nonce()
 }
 func (c *chat) command(cmd string) (string, Rows, error) {
@@ -74,7 +75,7 @@ func (c *chat) command(cmd string) (string, Rows, error) {
 			limit = min(limit, 20)
 		}
 		r = append(r, []Button{{"📂 Файлы NanoPi", "inbox:0"}, {"📋 Очередь", "queue:0"}}, []Button{{"📊 NanoPi", "stats"}, {"Помощь", "help"}})
-		return fmt.Sprintf("Отправить на Kindle\n\nПрикрепите файл как документ. Затем выберите тип издания, формат и Kindle.\n\nВход до %d МиБ · в Amazon до 200 МБ.", limit), r, nil
+		return fmt.Sprintf("Отправить на Kindle\n\nПрикрепите файл как документ. Для манги и комиксов можно настроить развороты.\n\nВход до %d МиБ · в Amazon до 200 МБ.", limit), r, nil
 	case "/queue":
 		return c.queue(0)
 	case "/inbox":
@@ -104,91 +105,19 @@ func (c *chat) classify(id int64) (string, Rows, error) {
 	c.reset()
 	c.p.Draft = id
 	key := c.p.Nonce
-	text := fmt.Sprintf("1 из 3 · Что вы загрузили?\n\n%s\n%s · %.2f МиБ", name, strings.ToUpper(extension(name)), float64(size)/mib)
+	text := fmt.Sprintf("Что вы загрузили?\n\n%s\n%s · %.2f МиБ", name, strings.ToUpper(extension(name)), float64(size)/mib)
 	return text, Rows{
 		{{"📖 Книга", "kind:" + key + ":book"}, {"Манга", "kind:" + key + ":manga"}, {"Комикс", "kind:" + key + ":comic"}},
 		{{"Отменить", "cancel:" + key}},
 	}, nil
 }
 
-// Button labels describe the actual output. Legacy modes stay internal and
-// remain readable for jobs and favorites created before the file-first flow.
-func (c Config) formats(name, kind string, size int64) []Button {
-	ext := extension(name)
-	if kinds[kind] == "" {
-		return nil
-	}
-	if in(ext, comics) {
-		options := []Button{{"PDF · целые страницы", "auto"}}
-		switch kind {
-		case "manga":
-			options = append(options, Button{"PDF · справа налево", "manga"}, Button{"EPUB · справа налево", "mangaepub"})
-		case "comic":
-			options = append(options, Button{"PDF · слева направо", "comic"}, Button{"EPUB · слева направо", "epub"})
-		}
-		return options
-	}
-	var options []Button
-	if in(ext, amazon) && size <= amazonLimit {
-		options = append(options, Button{strings.ToUpper(ext) + " · исходный файл", "keep"})
-	}
-	if in(ext, "fb2 fbz fb2.zip mobi azw3 kfx txt") || c.Image != "" && ext != "epub" && ext != "pdf" {
-		options = append(options, Button{"EPUB · преобразовать", "epub"})
-	}
-	return options
-}
-func (c *chat) formats(kind string) (string, Rows, error) {
-	name, size, e := c.draft(c.uid, c.p.Draft)
-	if e != nil {
-		return "", nil, e
-	}
-	if kinds[kind] == "" {
-		return "", nil, stale
-	}
-	c.p.Kind = kind
-	c.p.Choice = Choice{}
-	c.p.Nonce = nonce()
-	options := c.cfg.formats(name, kind, size)
-	var r Rows
-	for _, o := range options {
-		r.add(o.Label, "format:"+c.p.Nonce+":"+o.Data)
-	}
-	hint := formatHint(name, kind, size, options)
-	r = append(r, []Button{{"← Тип издания", "again:" + c.p.Nonce}, {"Отменить", "cancel:" + c.p.Nonce}})
-	return "2 из 3 · Выберите формат\n\n" + name + " · " + kinds[kind] + "\n\n" + hint, r, nil
-}
-
-func formatHint(name, kind string, size int64, options []Button) string {
-	hint := "Amazon принимает этот формат. Можно отправить файл как есть."
-	ext := extension(name)
-	switch {
-	case len(options) == 0:
-		hint = "Для этого формата нужен Calibre. Подключите его в LuCI или загрузите EPUB или PDF."
-		if in(ext, amazon) && size > amazonLimit {
-			hint = errTooBig.Error()
-		}
-	case in(ext, comics):
-		hint = "В PDF с целыми страницами на каждом листе будет одно изображение."
-		if kind != "book" {
-			hint += " Варианты с направлением чтения делят все горизонтальные изображения пополам. Выбирайте их только для разворотов. Для NanoPi с 1 ГБ лучше PDF."
-		}
-	case in(ext, "mobi azw3 kfx"):
-		hint = "Amazon не принимает этот формат напрямую. Можно преобразовать файл без DRM в EPUB. Сложная вёрстка может измениться."
-	case !in(ext, amazon):
-		hint = "Для Send to Kindle подготовлю EPUB. На ридере можно будет менять размер шрифта."
-	case ext == "txt" && size <= amazonLimit:
-		hint = "Можно передать текст напрямую или собрать книгу в EPUB."
-	case size > amazonLimit:
-		hint = "Исходник превышает 200 МБ. После преобразования бот проверит размер снова."
-	}
-	return hint
-}
 func (c *chat) selection(mode string) (Button, error) {
 	name, size, e := c.draft(c.uid, c.p.Draft)
 	if e != nil {
 		return Button{}, e
 	}
-	for _, o := range c.cfg.formats(name, c.p.Kind, size) {
+	for _, o := range c.cfg.question(name, size, c.p.Kind, c.p.Spread, c.p.Direction).Formats {
 		if o.Data == mode {
 			return o, nil
 		}
@@ -229,7 +158,7 @@ func (c *chat) devices(mode string) (string, Rows, error) {
 		}
 	}
 	r = append(r, []Button{{"← Формат", "back:" + c.p.Nonce}, {"Отменить", "cancel:" + c.p.Nonce}})
-	return "3 из 3 · Куда отправить?\n\n" + name + "\n" + kinds[c.p.Kind] + " · " + option.Label + "\n\n☆ закрепляет Kindle в начале списка.", r, nil
+	return "Куда отправить?\n\n" + name + "\n" + kinds[c.p.Kind] + " · " + option.Label + layoutSummary(mode) + "\n\n☆ закрепляет Kindle в начале списка.", r, nil
 }
 func (c *chat) queued(id int64, output string, d Dest) (string, Rows, error) {
 	c.reset()
@@ -290,9 +219,23 @@ func (c *chat) click(data string) (string, Rows, error) {
 	case "again":
 		return c.classify(c.p.Draft)
 	case "back":
-		return c.formats(c.p.Kind)
+		return c.ask()
 	case "kind":
-		return c.formats(b)
+		c.p.Kind, c.p.Spread, c.p.Direction = b, "", ""
+		return c.ask()
+	case "spread":
+		c.p.Spread, c.p.Direction = b, ""
+		return c.ask()
+	case "direction":
+		c.p.Direction = b
+		return c.ask()
+	case "layoutback":
+		if c.p.Direction != "" {
+			c.p.Direction = ""
+		} else {
+			c.p.Spread = ""
+		}
+		return c.ask()
 	case "format":
 		return c.devices(b)
 	case "star", "send":
