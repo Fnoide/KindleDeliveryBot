@@ -99,6 +99,13 @@ func (c Config) question(name string, size int64, kind, spread, direction string
 	if in(ext, amazon) && size <= amazonLimit {
 		q.Formats = append(q.Formats, Button{strings.ToUpper(ext) + " · исходный файл", "keep"})
 	}
+	if kind == "book" && in(ext, "epub pdf") && size <= amazonLimit {
+		label := "EPUB · сменить обложку"
+		if ext == "pdf" {
+			label = "PDF · добавить обложку"
+		}
+		q.Formats = append(q.Formats, Button{label, "cover"})
+	}
 	if in(ext, "fb2 fbz fb2.zip mobi azw3 kfx txt") || c.Image != "" && ext != "epub" && ext != "pdf" {
 		q.Formats = append(q.Formats, Button{"EPUB · преобразовать", "epub"})
 	}
@@ -109,6 +116,10 @@ func (c Config) question(name string, size int64, kind, spread, direction string
 		if in(ext, amazon) && size > amazonLimit {
 			q.Hint = errTooBig.Error()
 		}
+	case ext == "pdf" && kind == "book":
+		q.Hint = "Можно сохранить PDF как есть или добавить обложку перед первой страницей. При пересборке закладки и заметки могут пропасть."
+	case ext == "epub" && kind == "book":
+		q.Hint = "Можно отправить оригинал или заменить обложку без повторной конвертации текста."
 	case ext == "mobi":
 		q.Formats = append(q.Formats, Button{"PDF · фиксированные страницы", "pdf-whole-ltr"})
 		q.Hint = "Для MOBI без DRM. EPUB позволяет менять шрифт. В PDF текст и иллюстрации будут заново размещены на отдельных страницах."

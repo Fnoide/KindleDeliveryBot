@@ -19,6 +19,7 @@ import (
 // rpcd invokes the plugin once per call. Configuration passes via stdin only.
 // No credentials are returned to LuCI, even to administrators.
 type setupRequest struct {
+	CoverSize int64    `json:"cover_size"`
 	Spread    string   `json:"spread"`
 	Direction string   `json:"direction"`
 	Kind      string   `json:"kind"`
@@ -172,7 +173,13 @@ func rpcCall(ctx context.Context, file, method string, req rpcRequest) (Params, 
 				return nil, errors.New("Проверьте тип издания и размер файла")
 			}
 			q := c.question(name, p.Size, p.Kind, p.Spread, p.Direction)
-			return Params{"formats": q.Formats, "spreads": q.Spreads, "directions": q.Directions, "hint": q.Hint}, nil
+			var covers []string
+			for _, f := range q.Formats {
+				if coverAllowed(name, f.Data) {
+					covers = append(covers, f.Data)
+				}
+			}
+			return Params{"covers": covers, "formats": q.Formats, "spreads": q.Spreads, "directions": q.Directions, "hint": q.Hint}, nil
 		case "local-status":
 			return localStatus(ctx, file), nil
 		case "local-install", "local-cloud":
@@ -245,7 +252,9 @@ func uploadAction(file, action string, p setupRequest) (Params, error) {
 		return nil, errors.New("Неизвестный файл загрузки")
 	}
 	path := filepath.Join(c.Root, ".kindle-"+p.ID+".part")
+	coverPath := filepath.Join(c.Root, ".kindle-"+p.ID+".cover.part")
 	if action == "discard" {
+		os.Remove(coverPath)
 		os.Remove(path)
 		return Params{"success": true}, nil
 	}
@@ -261,6 +270,12 @@ func uploadAction(file, action string, p setupRequest) (Params, error) {
 	if e != nil {
 		return nil, e
 	}
+	if p.CoverSize < 0 || p.CoverSize > maxCover || p.CoverSize > 0 && !coverAllowed(name, p.Choice.Mode) {
+		return nil, errCoverFile
+	}
+	if p.Choice.Mode == "cover" && p.CoverSize == 0 {
+		return nil, errCoverRequired
+	}
 	if p.Size <= 0 || p.Size > c.Max*mib {
 		return nil, errors.New("Файл пуст или больше лимита исходника")
 	}
@@ -268,19 +283,23 @@ func uploadAction(file, action string, p setupRequest) (Params, error) {
 		return nil, errTooBig
 	}
 	if action == "prepare" {
-		if freeSpace(c.Root) < p.Size+64*mib {
+		if freeSpace(c.Root) < p.Size+p.CoverSize+64*mib {
 			return nil, errors.New("Недостаточно места на накопителе")
 		}
 		files, _ := os.ReadDir(c.Root)
 		for _, item := range files {
-			id := strings.TrimSuffix(strings.TrimPrefix(item.Name(), ".kindle-"), ".part")
-			if accountID.MatchString(id) && item.Name() == ".kindle-"+id+".part" {
+			id := strings.TrimSuffix(strings.TrimSuffix(strings.TrimPrefix(item.Name(), ".kindle-"), ".part"), ".cover")
+			if accountID.MatchString(id) && (item.Name() == ".kindle-"+id+".part" || item.Name() == ".kindle-"+id+".cover.part") {
 				if st, err := item.Info(); err == nil && time.Since(st.ModTime()) > 24*time.Hour {
 					os.Remove(filepath.Join(c.Root, item.Name()))
 				}
 			}
 		}
-		return Params{"id": p.ID, "path": path}, nil
+		task := Params{"id": p.ID, "path": path}
+		if p.CoverSize > 0 {
+			task["cover_path"] = coverPath
+		}
+		return task, nil
 	}
 	st, e := os.Lstat(path)
 	if e != nil || !st.Mode().IsRegular() || st.Size() != p.Size {
@@ -289,12 +308,33 @@ func uploadAction(file, action string, p setupRequest) (Params, error) {
 	if e = os.Chmod(path, 0600); e != nil {
 		return nil, e
 	}
+	var cover []byte
+	if p.CoverSize > 0 {
+		defer os.Remove(coverPath)
+		st, err := os.Lstat(coverPath)
+		if err != nil || !st.Mode().IsRegular() || st.Size() != p.CoverSize {
+			return nil, errCoverFile
+		}
+		f, err := os.Open(coverPath)
+		if err != nil {
+			return nil, errCoverFile
+		}
+		raw, err := io.ReadAll(io.LimitReader(f, p.CoverSize+1))
+		f.Close()
+		if err != nil || int64(len(raw)) != p.CoverSize {
+			return nil, errCoverFile
+		}
+		cover, err = normalizeCover(raw)
+		if err != nil {
+			return nil, err
+		}
+	}
 	s, e := openStore(c)
 	if e != nil {
 		return nil, e
 	}
 	defer s.Close()
-	id, e := s.publish(c.Users[0], nil, dest, p.Choice.Mode, name, output, p.Size, path)
+	id, e := s.publish(c.Users[0], nil, dest, p.Choice.Mode, name, output, p.Size, path, cover)
 	if e != nil {
 		return nil, e
 	}

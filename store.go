@@ -23,8 +23,15 @@ CREATE TABLE IF NOT EXISTS jobs(
  state TEXT DEFAULT 'pending',attempts INTEGER DEFAULT 0,due REAL DEFAULT 0,error TEXT DEFAULT '',created REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS queue_due ON jobs(state,due);
+CREATE TABLE IF NOT EXISTS job_covers(job_id INTEGER PRIMARY KEY, jpeg BLOB NOT NULL);
+CREATE TRIGGER IF NOT EXISTS drop_job_cover AFTER UPDATE OF state ON jobs
+WHEN NEW.state IN ('accepted','done','cancelled') OR NEW.mode='keep'
+BEGIN DELETE FROM job_covers WHERE job_id=NEW.id; END;
 CREATE TABLE IF NOT EXISTS cursor(id INTEGER PRIMARY KEY,value INTEGER);
 `
+
+const queueUsage = `SELECT coalesce(sum(size + coalesce(length(jpeg),0)),0)
+FROM jobs LEFT JOIN job_covers ON job_id=jobs.id WHERE state IN ('draft','pending','busy','failed')`
 
 type Store struct {
 	*sql.DB
@@ -33,6 +40,7 @@ type Store struct {
 	panels sync.Map // per-chat locks shared by the poller and queue workers
 }
 type Prefs struct {
+	WaitCover bool              `json:"wait_cover,omitempty"`
 	Favorites map[string]Choice `json:"favorites"`
 	Choice    Choice            `json:"choice"`
 	Nonce     string            `json:"nonce"`
@@ -46,6 +54,7 @@ type Prefs struct {
 	Watch     int64             `json:"watch,omitempty"`
 }
 type Job struct {
+	Cover                              []byte
 	ID, UID                            int64
 	Dest                               Dest
 	Mode, Source, Output, State, Error string
@@ -168,7 +177,7 @@ func (s *Store) enqueue(uid, event int64, x Choice, name string, size int64, cop
 	if size <= 0 || size > s.cfg.Max*mib {
 		return 0, errors.New("пустой файл или превышен max_local_mb")
 	}
-	if e = s.QueryRow("SELECT coalesce(sum(size),0) FROM jobs WHERE state IN ('draft','pending','failed','busy')").Scan(&used); e != nil {
+	if e = s.QueryRow(queueUsage).Scan(&used); e != nil {
 		return 0, e
 	}
 	if used+size > s.cfg.Queue*mib || freeSpace(s.dir) < size+64*mib {
@@ -195,9 +204,9 @@ func (s *Store) enqueue(uid, event int64, x Choice, name string, size int64, cop
 	if w.left != 0 {
 		return 0, errors.New("файл загружен не полностью")
 	}
-	return s.publish(uid, event, d, x.Mode, name, output, size, tmp)
+	return s.publish(uid, event, d, x.Mode, name, output, size, tmp, nil)
 }
-func (s *Store) publish(uid int64, event any, d Dest, mode, name, output string, size int64, tmp string) (int64, error) {
+func (s *Store) publish(uid int64, event any, d Dest, mode, name, output string, size int64, tmp string, cover []byte) (int64, error) {
 	tx, e := s.Begin()
 	if e != nil {
 		return 0, e
@@ -216,12 +225,13 @@ func (s *Store) publish(uid int64, event any, d Dest, mode, name, output string,
 	if e != nil {
 		return 0, e
 	}
-	var total int64
-	if e = tx.QueryRow("SELECT sum(size) FROM jobs WHERE state IN ('draft','pending','busy','failed')").Scan(&total); e != nil {
-		return 0, e
+	if len(cover) > 0 {
+		if _, e = tx.Exec("INSERT INTO job_covers VALUES(?,?)", id, cover); e != nil {
+			return 0, e
+		}
 	}
-	if total > s.cfg.Queue*mib {
-		return 0, errors.New("Очередь заполнена, проверьте /queue")
+	if e = s.checkQueue(tx); e != nil {
+		return 0, e
 	}
 	folder := s.folder(id)
 	if e = os.Mkdir(folder, 0700); e != nil {
@@ -253,18 +263,28 @@ func (b *bounded) Write(p []byte) (int, error) {
 
 const columns = "id,uid,dest,mode,source,output,state,error,attempts"
 
-func readJob(row interface{ Scan(...any) error }) (Job, error) {
+type scanner interface{ Scan(...any) error }
+
+func readJob(row scanner) (Job, error) {
 	var j Job
+	e := j.scan(row)
+	return j, e
+}
+func (j *Job) scan(row scanner, extra ...any) error {
 	var d string
-	e := row.Scan(&j.ID, &j.UID, &d, &j.Mode, &j.Source, &j.Output, &j.State, &j.Error, &j.Attempts)
+	args := []any{&j.ID, &j.UID, &d, &j.Mode, &j.Source, &j.Output, &j.State, &j.Error, &j.Attempts}
+	e := row.Scan(append(args, extra...)...)
 	if e == nil {
 		e = json.Unmarshal([]byte(d), &j.Dest)
 	}
-	return j, e
+	return e
 }
 func (s *Store) claim() (Job, error) {
-	return readJob(s.QueryRow(`UPDATE jobs SET state='busy',attempts=attempts+1 WHERE id=(
- SELECT id FROM jobs WHERE state='pending' AND due<=? ORDER BY id LIMIT 1) RETURNING `+columns, time.Now().Unix()))
+	var j Job
+	row := s.QueryRow(`UPDATE jobs SET state='busy',attempts=attempts+1 WHERE id=(
+ SELECT id FROM jobs WHERE state='pending' AND due<=? ORDER BY id LIMIT 1) RETURNING `+columns+`,(SELECT jpeg FROM job_covers WHERE job_id=jobs.id)`, time.Now().Unix())
+	e := j.scan(row, &j.Cover)
+	return j, e
 }
 func (s *Store) draft(uid, id int64) (string, int64, error) {
 	var name string
@@ -293,6 +313,15 @@ func (s *Store) submit(uid, id int64, x Choice) (string, error) {
 	}
 	if _, layout := parseLayout(x.Mode); !layout && output == name && size > amazonLimit {
 		return "", errTooBig
+	}
+	if x.Mode == "cover" {
+		ok, err := s.hasCover(uid, id)
+		if err != nil {
+			return "", err
+		}
+		if !ok {
+			return "", errCoverRequired
+		}
 	}
 	raw, _ := json.Marshal(dest)
 	r, e := s.Exec("UPDATE jobs SET dest=?,mode=?,output=?,state='pending' WHERE uid=? AND id=? AND state='draft'", string(raw), x.Mode, output, uid, id)

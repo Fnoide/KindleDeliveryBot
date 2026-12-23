@@ -42,6 +42,10 @@ type Message struct {
 	From, Chat User
 	Text       string
 	Document   *Doc
+	Photo      []struct {
+		Doc
+		Width, Height int64
+	}
 }
 type Update struct {
 	ID       int64 `json:"update_id"`

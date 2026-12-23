@@ -50,6 +50,7 @@ var queueButton = []Button{{"📋 Очередь", "queue:0"}}
 var kinds = map[string]string{"book": "Книга", "manga": "Манга", "comic": "Комикс"}
 
 func (c *chat) reset() {
+	c.p.WaitCover = false
 	c.p.Choice = Choice{}
 	c.p.Draft = 0
 	c.p.Kind = ""
@@ -85,7 +86,7 @@ func (c *chat) command(cmd string) (string, Rows, error) {
 	case "/id":
 		return fmt.Sprintf("Ваш Telegram ID — %d", c.uid), Rows{home}, nil
 	case "/help":
-		return "Прикрепите книгу документом в этом чате. Бот предложит подходящие форматы. Кнопка с названием Kindle отправляет файл. Звезда закрепляет устройство в начале списка.\n\n/queue — черновики, история и повтор\n/inbox — выбрать файл на NanoPi\n/stats — ресурсы NanoPi\n/cancel — удалить текущий черновик", Rows{queueButton, home}, nil
+		return "Прикрепите книгу документом в этом чате. После выбора формата можно прикрепить свою обложку. Кнопка с названием Kindle отправляет файл. Звезда закрепляет устройство в начале списка.\n\n/queue — черновики, история и повтор\n/inbox — выбрать файл на NanoPi\n/stats — ресурсы NanoPi\n/cancel — удалить текущий черновик", Rows{queueButton, home}, nil
 	}
 	return "Прикрепите книгу, мангу или комикс как документ.", Rows{queueButton, home}, nil
 }
@@ -144,6 +145,22 @@ func (c *chat) devices(mode string) (string, Rows, error) {
 		return "", nil, e
 	}
 	var r Rows
+	cover := ""
+	if coverAllowed(name, mode) {
+		has, err := c.hasCover(c.uid, c.p.Draft)
+		if err != nil {
+			return "", nil, err
+		}
+		if mode == "cover" && !has {
+			return c.coverPrompt("")
+		}
+		if has {
+			cover = "\nОбложка · своя"
+			r = append(r, []Button{{"Заменить обложку", "cover:" + c.p.Nonce}, {"Убрать", "uncover:" + c.p.Nonce}})
+		} else {
+			r.add("🖼 Своя обложка", "cover:"+c.p.Nonce)
+		}
+	}
 	targets := slices.Sorted(maps.Keys(c.cfg.Targets))
 	for _, fav := range []bool{true, false} {
 		for _, target := range targets {
@@ -158,7 +175,7 @@ func (c *chat) devices(mode string) (string, Rows, error) {
 		}
 	}
 	r = append(r, []Button{{"← Формат", "back:" + c.p.Nonce}, {"Отменить", "cancel:" + c.p.Nonce}})
-	return "Куда отправить?\n\n" + name + "\n" + kinds[c.p.Kind] + " · " + option.Label + layoutSummary(mode) + "\n\n☆ закрепляет Kindle в начале списка.", r, nil
+	return "Куда отправить?\n\n" + name + "\n" + kinds[c.p.Kind] + " · " + option.Label + layoutSummary(mode) + cover + "\n\n☆ закрепляет Kindle в начале списка.", r, nil
 }
 func (c *chat) queued(id int64, output string, d Dest) (string, Rows, error) {
 	c.reset()
@@ -238,6 +255,27 @@ func (c *chat) click(data string) (string, Rows, error) {
 		return c.ask()
 	case "format":
 		return c.devices(b)
+	case "cover":
+		return c.coverPrompt("")
+	case "coverback":
+		if c.p.Choice.Mode == "cover" {
+			has, err := c.hasCover(c.uid, c.p.Draft)
+			if err != nil {
+				return "", nil, err
+			}
+			if !has {
+				return c.ask()
+			}
+		}
+		return c.devices(c.p.Choice.Mode)
+	case "uncover":
+		if e := c.setCover(c.uid, c.p.Draft, nil); e != nil {
+			return "", nil, e
+		}
+		if c.p.Choice.Mode == "cover" {
+			return c.ask()
+		}
+		return c.devices(c.p.Choice.Mode)
 	case "star", "send":
 		x := Choice{Target: b, Mode: c.p.Choice.Mode}
 		if _, e := c.selection(x.Mode); e != nil {

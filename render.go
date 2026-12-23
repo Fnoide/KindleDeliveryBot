@@ -130,7 +130,7 @@ func (c Config) renderVolume(ctx context.Context, j Job, input, out, dir string,
 		}
 		input = source
 	case ext == "pdf":
-		return arrangePDF(ctx, input, out, l, c.Max*mib)
+		return arrangePDF(ctx, input, out, l, c.Max*mib, j.Cover)
 	case ext != "epub":
 		return errLayout
 	}
@@ -149,6 +149,16 @@ func (c Config) renderVolume(ctx context.Context, j Job, input, out, dir string,
 	} else {
 		r.sink, err = newFixedEPUB(w, strings.TrimSuffix(j.Source, filepath.Ext(j.Source)), l.direction)
 		if err != nil {
+			return err
+		}
+	}
+	if len(j.Cover) > 0 {
+		cover, err := grayCover(j.Cover)
+		if err != nil {
+			return err
+		}
+		// The cover is a single leaf, never split it as a spread.
+		if err = r.sink.add(cover); err != nil {
 			return err
 		}
 	}

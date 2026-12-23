@@ -152,6 +152,35 @@ func TestLuCIFile(t *testing.T) {
 	if j.Output != "comic.pdf" || j.UID != c.Users[0] || !c.enabled(j.Dest) {
 		t.Fatal(j)
 	}
+	p.Choice.Mode = "cover"
+	p.Name = "a.epub"
+	img := testCover(t)
+	p.CoverSize = int64(len(img))
+	task, err = uploadAction(file, "prepare", p)
+	must(t, err)
+	p.ID = task["id"].(string)
+	path = task["path"].(string)
+	coverPath := task["cover_path"].(string)
+	must(t, os.WriteFile(path, []byte("book"), 0600))
+	must(t, os.WriteFile(coverPath, make([]byte, len(img)), 0600))
+	if _, err = uploadAction(file, "upload", p); err == nil {
+		t.Fatal("invalid image accepted")
+	}
+	must(t, os.WriteFile(coverPath, img, 0600))
+	_, err = uploadAction(file, "upload", p)
+	must(t, err)
+	j, err = s.claim()
+	must(t, err)
+	if j.Mode != "cover" || len(j.Cover) == 0 {
+		t.Fatal("missing LuCI cover")
+	}
+	if _, err = os.Stat(coverPath); !os.IsNotExist(err) {
+		t.Fatal("temporary cover left behind")
+	}
+	p.Choice.Mode = "keep"
+	if _, err = uploadAction(file, "prepare", p); err == nil {
+		t.Fatal("cover on unchanged upload")
+	}
 	if _, err = amazonSetup(context.Background(), file, "forget", setupRequest{ID: "../config"}); err == nil {
 		t.Fatal("invalid id")
 	}

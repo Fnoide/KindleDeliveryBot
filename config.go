@@ -147,6 +147,11 @@ func plan(name, mode string) (string, error) {
 		return name[:len(name)-len(ext)] + l.format, nil
 	}
 	switch mode {
+	case "cover":
+		if !in(ext, "epub pdf") {
+			return "", errLayout
+		}
+		return name, nil
 	case "auto", "keep", "epub", "comic", "manga", "mangaepub":
 	default:
 		return "", errors.New("Выберите формат для загруженного файла")

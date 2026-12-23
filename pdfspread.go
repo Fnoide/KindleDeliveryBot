@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -64,7 +65,7 @@ func pdfViews(page model.PageObject, l scanLayout) ([]model.PageNode, error) {
 	}
 	return result, nil
 }
-func arrangePDF(ctx context.Context, input, out string, l scanLayout, limit int64) (err error) {
+func arrangePDF(ctx context.Context, input, out string, l scanLayout, limit int64, cover []byte) (err error) {
 	// Keep malformed documents from crashing the polling service.
 	defer func() {
 		if recover() != nil {
@@ -135,6 +136,22 @@ func arrangePDF(ctx context.Context, input, out string, l scanLayout, limit int6
 	}
 	if len(dst.Pages.Kids) == 0 {
 		return errPDF
+	}
+	if len(cover) > 0 {
+		gray, e := grayCover(cover)
+		if e != nil {
+			return e
+		}
+		var buf bytes.Buffer
+		page := newPDF(&bounded{&buf, maxCover}, l.direction)
+		if page.add(gray) != nil || page.finish() != nil {
+			return errPDF
+		}
+		front, _, e := reader.ParsePDFReader(bytes.NewReader(buf.Bytes()), reader.Options{})
+		if e != nil || len(front.Catalog.Pages.Kids) != 1 {
+			return errPDF
+		}
+		dst.Pages.Kids = append(front.Catalog.Pages.Kids, dst.Pages.Kids...)
 	}
 	f, e := os.Create(out)
 	if e != nil {

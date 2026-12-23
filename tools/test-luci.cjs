@@ -58,27 +58,31 @@ const rpc = {
 				assert.equal(p.kind,'manga');
 				if(!p.direction)return {spreads,directions,hint:'direction'};
 				assert.equal(p.direction,'rtl');
-				return {spreads,directions,formats:[{text:'PDF',callback_data:'pdf-both-rtl'}],hint:'test'};
+				return {spreads,directions,covers:['pdf-both-rtl'],formats:[{text:'PDF',callback_data:'pdf-both-rtl'}],hint:'test'};
 			}
 			if (a === 'prepare') {
 				assert.equal(p.choice.mode,'pdf-both-rtl');
 				assert.equal(p.size,180000000);
 				assert.equal(p.choice.target,'reader');
-				return {id:'upload-id', path:'/path/book.part'};
+				assert.equal(p.cover_size,256);
+				return {id:'upload-id', path:'/path/book.part',cover_path:'/path/cover.part'};
 			}
 			if (a === 'upload') {
 				assert.equal(p.id,'upload-id');
+				assert.equal(p.cover_size,256);
+				assert.deepEqual(uploads,['/path/cover.part','/path/book.part']);
 				return {job:43};
 			}
 			throw new Error(a);
 		};
 	}
 };
+const uploads=[];
 const request = {
 	async post(path, form) {
 		assert.equal(path,'/cgi-bin/cgi-upload');
-		assert.equal(form.get('filename'),'/path/book.part');
-		return {ok:true,json:()=>({size:180000000})};
+		uploads.push(form.get('filename'));
+		return {ok:true,json:()=>({size:form.get('filedata').size})};
 	}
 };
 const view = Function('rpc','request','view','E','L','ui','document','window','FormData',source)(
@@ -95,7 +99,7 @@ async function click(label) {
 }
 (async()=>{
 	view.render(await view.load());
-	const inputs = nodes.filter(n=>n.tag==='input');
+	const inputs = nodes.filter(n=>n.tag==='input' && !n.opts.accept);
 	inputs[1].value='123:example'; inputs[2].value='7';
 	await click('Подключить Amazon');
 	nodes.filter(n=>n.opts.type==='password').at(-1).value='https://www.amazon.com/gp/sendtokindle?example';
@@ -129,10 +133,20 @@ async function click(label) {
 	await direction.onchange();
 	assert.equal(format.disabled,false);
 	assert.equal(format.value,'pdf-both-rtl');
+	const cover = nodes.find(n=>n.opts.accept);
+	const fileImage=new Blob(['0'.repeat(256)],{type:'image/png'});
+	cover.files=[fileImage];
+	cover.onchange();
+	assert.equal(nodes.find(n=>n.tag==='img').hidden,false);
+	await click('Убрать обложку');
+	assert.equal(nodes.find(n=>n.tag==='img').hidden,true);
+	cover.files=[fileImage];cover.onchange();
 	await click('Отправить');
+	assert.equal(cover.value,'');
+	assert.equal(nodes.find(n=>n.tag==='img').hidden,true);
 	assert.deepEqual(events.slice(-2),['prepare','upload']);
 	await click('Проверить состояние');
-	const keys = nodes.filter(n=>n.tag==='input');
+	const keys = nodes.filter(n=>n.tag==='input' && !n.opts.accept);
 	keys[3].value='42'; keys[4].value='a'.repeat(32);
 	await click('Установить и подключить');
 	assert.deepEqual(events.slice(-2),['local-install','local-status']);

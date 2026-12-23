@@ -210,7 +210,13 @@ func validOutput(file, ext string, limit int64) error {
 func (c Config) convert(ctx context.Context, j Job, folder string) (string, error) {
 	src := filepath.Join(folder, "source")
 	_, layout := parseLayout(j.Mode)
-	if j.Source == j.Output && !layout {
+	if j.Mode == "cover" && len(j.Cover) == 0 {
+		return "", errCoverRequired
+	}
+	if len(j.Cover) > 0 && !coverAllowed(j.Source, j.Mode) {
+		return "", errLayout
+	}
+	if j.Source == j.Output && !layout && j.Mode != "cover" {
 		return src, nil
 	}
 	cached := filepath.Join(folder, "converted")
@@ -241,11 +247,26 @@ func (c Config) convert(ctx context.Context, j Job, folder string) (string, erro
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(c.Timeout)*time.Second)
 	defer cancel()
-	e := c.native(ctx, j, input, out, work)
+	// Render covers with the pages for scans. For reflowable EPUB, modify
+	// only the package and cover resources after the final converter.
+	if j.Mode == "cover" && ext == "pdf" {
+		j.Mode = "pdf-whole-ltr"
+		layout = true
+	}
+	if j.Mode == "auto" && len(j.Cover) > 0 && in(extension(j.Source), comics) {
+		j.Mode = "pdf-whole-ltr"
+		layout = true
+	}
+	var e error
+	if j.Mode == "cover" {
+		out = input
+	} else {
+		e = c.native(ctx, j, input, out, work)
+	}
 	if e == nil {
 		e = validOutput(out, ext, c.Max*mib)
 	}
-	if e != nil && !layout && c.Image != "" && ctx.Err() == nil && in(ext, "epub azw3") {
+	if e != nil && !layout && j.Mode != "cover" && c.Image != "" && ctx.Err() == nil && in(ext, "epub azw3") {
 		os.Remove(out)
 		if fallback := c.calibre(ctx, j, input, out, work); fallback != nil {
 			return "", fmt.Errorf("%v; %w", e, fallback)
@@ -257,6 +278,16 @@ func (c Config) convert(ctx context.Context, j Job, folder string) (string, erro
 	}
 	if ctx.Err() != nil {
 		return "", ctx.Err()
+	}
+	if !layout && ext == "epub" && len(j.Cover) > 0 {
+		covered := filepath.Join(work, "covered.epub")
+		if e = coverEPUB(ctx, out, covered, j.Cover, min(c.Max*mib, freeSpace(work)-32*mib)); e != nil {
+			return "", errCoverBook
+		}
+		if e = validOutput(covered, "epub", c.Max*mib); e != nil {
+			return "", errCoverBook
+		}
+		out = covered
 	}
 	if e = os.Rename(out, cached); e != nil {
 		return "", e

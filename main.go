@@ -45,7 +45,7 @@ func (b *Bot) process(ctx context.Context, j Job) error {
 	if err != nil {
 		state = "failed"
 		msg = "Ошибка конвертации. Проверьте формат, отсутствие DRM и свободное место."
-		if strings.Contains(err.Error(), "нужен Calibre") || err == errPages || err == errResolution || err == errSymbols || err == errLayout || err == errPDF || err == errPDFMemory {
+		if strings.Contains(err.Error(), "нужен Calibre") || err == errPages || err == errResolution || err == errSymbols || err == errLayout || err == errPDF || err == errPDFMemory || err == errCoverBook || err == errCoverFile || err == errCoverRequired {
 			msg = err.Error()
 		}
 	} else if err = b.cfg.deliver(ctx, j, file); err != nil {

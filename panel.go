@@ -60,6 +60,7 @@ func (b *Bot) handle(ctx context.Context, u Update) error {
 	var text string
 	var rows Rows
 	c.p.Watch = 0
+	c.p.WaitCover = false
 	if q := u.Callback; q != nil {
 		if p.Panel == 0 || p.Panel != m.ID || !slices.ContainsFunc(p.Rows, func(row []Button) bool {
 			return slices.ContainsFunc(row, func(b Button) bool { return b.Data == q.Data })
@@ -70,8 +71,12 @@ func (b *Bot) handle(ctx context.Context, u Update) error {
 		if errors.Is(e, stale) && p.Text != "" {
 			return nil
 		}
+	} else if p.WaitCover && !strings.HasPrefix(strings.TrimSpace(m.Text), "/") {
+		text, rows, e = c.receiveCover(m)
 	} else if d := m.Document; d != nil {
 		text, rows, e = c.document(*d)
+	} else if len(m.Photo) > 0 && p.Text != "" {
+		return nil
 	} else {
 		cmd := strings.TrimSpace(m.Text)
 		text, rows, e = c.command(cmd)

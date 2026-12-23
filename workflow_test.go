@@ -81,7 +81,7 @@ func TestOptions(t *testing.T) {
 	for _, tc := range []struct{ name, kind, want string }{
 		{"a.cb7", "manga", "pdf-both-rtl epub-both-rtl"}, {"a.cbr", "comic", "pdf-both-ltr epub-both-ltr"},
 		{"a.cbz", "book", "auto"}, {"a.fb2.zip", "book", "epub"}, {"a.fb2", "book", "epub"},
-		{"a.txt", "book", "keep epub"}, {"a.epub", "book", "keep"}, {"a.pdf", "manga", "pdf-both-rtl"},
+		{"a.txt", "book", "keep epub"}, {"a.epub", "book", "keep cover"}, {"a.pdf", "book", "keep cover"}, {"a.pdf", "manga", "pdf-both-rtl"},
 		{"a.mobi", "comic", "pdf-both-ltr epub-both-ltr"}, {"a.mobi", "book", "epub pdf-whole-ltr"}, {"a.doc", "book", "keep"}, {"a.odt", "book", ""},
 	} {
 		var got []string

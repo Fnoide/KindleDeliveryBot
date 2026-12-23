@@ -148,6 +148,47 @@ return view.extend({
 		const format = choice(send, 'Формат', []);
 		const info = note('Выберите файл, затем укажите тип издания.');
 		send.appendChild(info);
+		const coverRow = E('div');
+		const cover = field(coverRow, 'Своя обложка', E('input', {type:'file', accept:'image/jpeg,image/png,image/webp'}),
+			'JPEG, PNG или WebP до 8 МиБ и 12 Мп.');
+		const coverInfo = note();
+		const preview = E('img', {alt:'Обложка', style:'max-height:9rem;max-width:7rem;object-fit:contain'});
+		let coverModes = [], previewURL = '';
+		function clearCover() {
+			cover.value = '';
+			if (previewURL) URL.revokeObjectURL(previewURL);
+			previewURL = '';
+			preview.hidden = removeCover.hidden = true;
+		}
+		const removeCover = button('Убрать обложку', clearCover);
+		coverRow.append(coverInfo, bar(preview, removeCover));
+		coverRow.hidden = true;
+		clearCover();
+		send.appendChild(coverRow);
+		cover.addEventListener('change', function() {
+			if (previewURL) URL.revokeObjectURL(previewURL);
+			previewURL = '';
+			const img = cover.files[0];
+			if (!img) return clearCover();
+			if (!img.size || img.size > 8*1024*1024) {
+				clearCover();
+				notify('Выберите непустое изображение до 8 МиБ.', 'error');
+				return;
+			}
+			removeCover.hidden = false;
+			if (['image/jpeg','image/webp','image/png'].includes(img.type)) {
+				preview.src = previewURL = URL.createObjectURL(img);
+				preview.hidden = false;
+			} else preview.hidden = true;
+		});
+		function showCover() {
+			coverRow.hidden = format.disabled || !coverModes.includes(format.value);
+			if (coverRow.hidden) return clearCover();
+			const front = format.value === 'epub' || (format.value === 'cover' && /\.epub$/i.test(file.files[0].name));
+			coverInfo.textContent = (format.value === 'cover' ? 'Выберите изображение. ' : 'Необязательно. ') +
+				(front ? 'В EPUB обложка заменит исходную или добавится, если её нет.' : 'Обложка будет перед первой страницей. Все исходные страницы сохранятся.');
+		}
+		format.addEventListener('change', showCover);
 		const target = choice(send, 'Получатель', Object.keys(saved).map(function(id) { return [id, saved[id].label]; }));
 		let generation = 0;
 		kind.disabled = format.disabled = target.disabled = true;
@@ -163,6 +204,8 @@ return view.extend({
 		async function updateFormats() {
 			const currentRequest = ++generation, f = file.files[0];
 			format.replaceChildren();
+			coverRow.hidden = true;
+			coverModes = [];
 			format.disabled = target.disabled = true;
 			kind.disabled = !f;
 			if (!kind.value) spreadRow.hidden = directionRow.hidden = true;
@@ -179,10 +222,13 @@ return view.extend({
 					format.appendChild(E('option', {value:o.callback_data}, o.text));
 				});
 				format.disabled = target.disabled = !format.children.length;
+				coverModes = result.covers || [];
+				showCover();
 				info.textContent = result.hint;
 			} catch(e) { if (currentRequest === generation) info.textContent = e.message; }
 		}
 		function resetLayout() {
+			clearCover();
 			spread.value = direction.value = '';
 			spreadRow.hidden = directionRow.hidden = true;
 			return updateFormats();
@@ -198,11 +244,20 @@ return view.extend({
 			const f = file.files[0];
 			if (!f || !target.value || format.disabled || !format.value) throw new Error('Выберите файл, тип издания, формат и Kindle.');
 			const params = { choice: { target: target.value, mode: format.value }, size: f.size, name: f.name };
-			file.disabled = kind.disabled = spread.disabled = direction.disabled = target.disabled = format.disabled = true;
+			const img = coverRow.hidden ? null : cover.files[0];
+			if (format.value === 'cover' && !img) throw new Error('Сначала выберите обложку.');
+			if (img) params.cover_size = img.size;
+			removeCover.disabled = cover.disabled = file.disabled = kind.disabled = spread.disabled = direction.disabled = target.disabled = format.disabled = true;
 			try {
 				const task = await call('prepare', params);
 				params.id = task.id;
 				progress.hidden = false; progress.value = 0;
+				if (img) {
+					if (!task.cover_path) throw new Error('Обновите KindleDeliveryBot и страницу LuCI.');
+					feedback.textContent = 'Загрузка обложки…';
+					await upload(img, task.cover_path, progress);
+					progress.value = 0;
+				}
 				feedback.textContent = 'Загрузка на NanoPi…';
 				await upload(f, task.path, progress);
 				feedback.textContent = 'Добавление в очередь…';
@@ -218,7 +273,7 @@ return view.extend({
 				throw e;
 			} finally {
 				progress.hidden = true;
-				file.disabled = spread.disabled = direction.disabled = false;
+				removeCover.disabled = cover.disabled = file.disabled = spread.disabled = direction.disabled = false;
 				kind.disabled = target.disabled = format.disabled = !kind.value;
 			}
 		}
