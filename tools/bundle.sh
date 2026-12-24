@@ -9,6 +9,7 @@ bin="$pkg/bin"
 mkdir -p "$bin" dist
 go build -trimpath -ldflags="-s -w" -o "$work/check" .
 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o "$bin/kindlebot" .
+GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o "$bin/kindlemt" ./cmd/kindlemt
 go run ./tools/buildcomic linux/arm64 "$bin"
 curl --fail -LsS --retry 3 https://github.com/rupor-github/fb2cng/releases/download/v2.1.2/fbc-linux-arm64.zip -o "$work/fbc.zip"
 echo "c777aa12b9592ea319d78b5ca6e979d9fad741169d088aa31dcacb3377189b8b  $work/fbc.zip" | sha256sum -c -
@@ -18,9 +19,23 @@ CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld CARGO_PROFILE_RELEASE_LT
  cargo install boko --locked --version 0.6.0 --target aarch64-unknown-linux-musl --root "$work/boko"
 cp "$work/boko/bin/boko" "$bin/"
 cp "$HOME"/.cargo/registry/src/*/boko-0.6.0/LICENSE "$bin/LICENSE-GPL-3.0"
-chmod 755 "$bin/kindlebot" "$bin/go-comic-converter" "$bin/boko" "$bin/fbc"
+chmod 755 "$bin/kindlemt" "$bin/kindlebot" "$bin/go-comic-converter" "$bin/boko" "$bin/fbc"
 cp -R openwrt converter licenses install.sh README.md THIRD_PARTY.md config.example.json "$pkg/"
-for prog in kindlebot fbc boko go-comic-converter; do
+# Include module notices for the separately linked MTProto client.
+go list -deps -f '{{with .Module}}{{if not .Main}}{{.Path}} {{.Dir}}{{end}}{{end}}' ./cmd/kindlemt | sort -u > "$work/mt-modules"
+mkdir "$pkg/licenses/mtproto"
+while read -r module dir; do
+    [ -n "$module" ] || continue
+    label=$(printf '%s' "$module" | tr / _)
+    for notice in LICENSE LICENSE.txt LICENSE.md NOTICE COPYING; do
+        if [ -f "$dir/$notice" ]; then
+            cp "$dir/$notice" "$pkg/licenses/mtproto/$label-$notice"
+        fi
+    done
+done < "$work/mt-modules"
+test -s "$pkg/licenses/mtproto/github.com_gotd_td-LICENSE"
+test -s "$pkg/licenses/mtproto/rsc.io_qr-LICENSE"
+for prog in kindlebot kindlemt fbc boko go-comic-converter; do
     readelf -h "$bin/$prog" | grep AArch64
     if readelf -l "$bin/$prog" | grep INTERP; then echo "Dynamic interpreter: $prog"; exit 1; fi
 done

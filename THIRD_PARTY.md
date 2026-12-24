@@ -48,3 +48,7 @@ SOFTWARE.
 ## Необязательный сервер Telegram
 
 [Telegram Bot API 10.5](https://github.com/tdlib/telegram-bot-api/tree/5df614c91dab8662cfbb24a501ec89949fdcfebb) и [TDLib](https://github.com/tdlib/td/tree/f10611ee1f03f91ddae8185483a1ccfd3d664668) собраны из исходников [сценарием ARM64](tools/telegram-build.sh) на Alpine Linux. Тексты Boost Software License приложены в отдельном архиве сервера. При статической сборке используются [OpenSSL](https://www.openssl.org/source/license.html), [zlib](https://zlib.net/zlib_license.html), [musl](https://git.musl-libc.org/cgit/musl/tree/COPYRIGHT) и [библиотеки GCC](https://www.gnu.org/licenses/gcc-exception-3.1.html).
+
+## Клиент MTProto
+
+Отдельный процесс `kindlemt` использует [gotd/td v0.180.0](https://github.com/gotd/td/tree/v0.180.0) и [rsc.io/qr v0.2.0](https://pkg.go.dev/rsc.io/qr@v0.2.0). Лицензии модулей включены в `licenses/mtproto` архива ARM64. Это сторонний клиент Telegram. Telegram и Z-Library не участвуют в разработке проекта.

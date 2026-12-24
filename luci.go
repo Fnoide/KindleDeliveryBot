@@ -19,6 +19,9 @@ import (
 // rpcd invokes the plugin once per call. Configuration passes via stdin only.
 // No credentials are returned to LuCI, even to administrators.
 type setupRequest struct {
+	Group     int64      `json:"group"`
+	Password  string     `json:"password"`
+	BotName   string     `json:"bot_name"`
 	CoverID   int64      `json:"cover_id"`
 	Query     coverQuery `json:"query"`
 	Work      string     `json:"work"`
@@ -105,6 +108,14 @@ func saveSettings(ctx context.Context, file string, req rpcRequest) error {
 	if c.Token == "" {
 		c.Token = old.Token
 	}
+	if err := c.validateFamily(); err != nil {
+		return err
+	}
+	if c.family() && (c.Family.Group != old.Family.Group || c.Token != old.Token || len(c.Users) == 0 || !old.owner(c.Users[0])) {
+		if _, err := c.groupInfo(ctx, c.Family.Group); err != nil {
+			return err
+		}
+	}
 	body, e := json.MarshalIndent(c, "", "  ")
 	if e != nil {
 		return e
@@ -163,6 +174,14 @@ func rpcCall(ctx context.Context, file, method string, req rpcRequest) (Params, 
 			return nil, errors.New("проверьте параметры Kindle")
 		}
 		switch req.Action {
+		case "mt-forget", "mt-login", "mt-status", "mt-check", "mt-password", "mt-logout":
+			return mtSetup(file, req.Action, p)
+		case "family-group":
+			c, e := loadConfig(file)
+			if e != nil {
+				return nil, e
+			}
+			return c.groupInfo(ctx, p.Group)
 		case "cover-search", "cover-editions":
 			if _, err := loadConfig(file); err != nil {
 				return nil, err

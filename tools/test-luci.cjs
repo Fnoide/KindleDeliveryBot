@@ -28,7 +28,7 @@ const rpc = {
 	declare({method}) {
 		return async function(a, b) {
 			events.push(method === 'setup' ? a : method);
-			if (method === 'get') return { settings:JSON.stringify(config), revision:'1', has_token:!!saved, suggested:'/opt/kindlebot/data' };
+			if (method === 'get') return { settings:JSON.stringify(config), revision:'1', has_token:!!saved, accounts:saved?['one']:[], suggested:'/opt/kindlebot/data' };
 			if (method === 'status') return { running, enabled:false, https_port };
 			if (method === 'control') { running = true; return {success:true}; }
 			if (method === 'save') {
@@ -36,6 +36,19 @@ const rpc = {
 				return {revision:'2', settings:a};
 			}
 			const p = JSON.parse(b);
+			if(a==='family-group') {
+				assert.equal(p.group,-1009876543210);
+				return {title:'Семья'};
+			}
+			if(a==='mt-login'){
+				assert.equal(p.bot_name,'@MyExampleBot');
+				assert.equal(p.login.api_id,'42');
+				return {ticket:'qr-test'};
+			}
+			if(a==='mt-status'){
+				assert.equal(p.id,'qr-test');
+				return {busy:true,qr:'placeholder'};
+			}
 			if (a === 'local-status') return { busy:false, managed:false };
 			if (a === 'local-install') {
 				assert.equal(p.login.api_id,'42');
@@ -189,6 +202,23 @@ async function click(label) {
 	assert.deepEqual(events.slice(-2),['local-install','local-status']);
 	assert.equal(keys[4].value,'');
 	assert(!nodes.some(n=>n.label==='Открыть LuCI по HTTPS'));
+	const control = label => nodes.find(n=>n.tag==='label' && n.children[0].label===label).children[1].children[0];
+	const mode = control('Кто может отправлять книги');
+	mode.value='group';mode.onchange();
+	control('ID группы').value='-1009876543210';
+	await click('Проверить группу');
+	control('Поиск через общий аккаунт Z-Library').checked=true;
+	control('Запросов на скачивание на человека за 24 ч').value='2';
+	await click('Сохранить и запустить');
+	assert.deepEqual(saved.family,{group:-1009876543210, target:'reader', search:true, history:true, queries:true, inbox:false, daily:2});
+	assert.equal(saved.workers,1);
+	control('Персональный бот Z-Library').value='@MyExampleBot';
+	control('api_id приложения').value='42';
+	control('api_hash приложения').value='a'.repeat(32);
+	await click('Войти по QR-коду');
+	assert.equal(control('api_hash приложения').value,'');
+	assert(nodes.some(n=>n.tag==='img' && n.opts.src==='data:image/png;base64,placeholder'));
+	assert.deepEqual(events.slice(-2),['mt-login','mt-status']);
 	location.protocol='http:';
 	location.href='http://192.168.1.1:8080/cgi-bin/luci/admin/services/kindlebot?secret=x#token';
 	for (const port of [443,8443]) {

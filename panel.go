@@ -62,10 +62,19 @@ func (b *Bot) handle(ctx context.Context, u Update) error {
 		m = q.Message
 		id = q.From.ID
 	}
+	if u.Callback == nil && in(m.Chat.Type, "group supergroup") && b.cfg.owner(id) && strings.Split(strings.TrimSpace(m.Text), "@")[0] == "/group" {
+		return b.api.send(ctx, m.Chat.ID, fmt.Sprintf("ID группы для LuCI · %d", m.Chat.ID), nil)
+	}
 	if m.Chat.Type != "private" || id != m.Chat.ID {
 		return nil
 	}
-	if !slices.Contains(b.cfg.Users, id) {
+	if !b.allowed(ctx, id) {
+		if b.cfg.family() {
+			if u.Callback != nil {
+				return b.api.call(ctx, "answerCallbackQuery", Params{"callback_query_id": u.Callback.ID, "text": errGroup.Error(), "show_alert": true}, nil)
+			}
+			return b.api.send(ctx, id, errGroup.Error(), nil)
+		}
 		if u.Callback == nil && m.Text == "/id" {
 			return b.api.send(ctx, id, fmt.Sprintf("Ваш Telegram ID — %d", id), nil)
 		}
@@ -94,7 +103,9 @@ func (b *Bot) handle(ctx context.Context, u Update) error {
 		if errors.Is(e, stale) && p.Text != "" {
 			return nil
 		}
-	} else if m.Document == nil && m.Text != "" && !strings.HasPrefix(strings.TrimSpace(m.Text), "/") && (p.Z != nil || zForward(m)) {
+	} else if b.cfg.family() && p.Z != nil && p.Z.Shared && m.Document == nil && m.Text != "" && !strings.HasPrefix(strings.TrimSpace(m.Text), "/") {
+		text, rows, e = c.familyQuery(m)
+	} else if !b.cfg.family() && m.Document == nil && m.Text != "" && !strings.HasPrefix(strings.TrimSpace(m.Text), "/") && (p.Z != nil || zForward(m)) {
 		text, rows, e = c.zInput(m)
 	} else if p.Gallery != nil && m.Document == nil && m.Text != "" && !strings.HasPrefix(strings.TrimSpace(m.Text), "/") {
 		if m.Origin != nil || strings.ContainsAny(m.Text, "\r\n") || len([]rune(m.Text)) > 260 || strings.Contains(m.Text, "/book_") {
@@ -147,6 +158,16 @@ func (c *chat) document(d Doc) (string, Rows, error) {
 	}
 	if d.Size > 20*mib {
 		_ = c.present("Загружаю файл на NanoPi…", Rows{queueButton})
+	}
+	if c.cfg.family() {
+		if !c.allowed(c.ctx, c.uid) {
+			return "", nil, errGroup
+		}
+		release, e := c.acquire(c.ctx)
+		if e != nil {
+			return "", nil, e
+		}
+		defer release()
 	}
 	return c.accept(d.Name, d.Size, func(w io.Writer) error { return c.api.download(c.ctx, d, w) })
 }

@@ -395,7 +395,7 @@ return view.extend({
 		token.disabled = !secure;
 		token.placeholder = state.has_token ? 'Токен сохранён' : 'Вставьте токен';
 		const users = text(telegram, 'Ваш Telegram ID', (cfg.allowed_users || []).filter(Boolean).join(', '),
-			'Несколько ID через запятую. Каждый из них сможет отправлять книги на все выбранные устройства.');
+			'Первый ID принадлежит владельцу. Для ручного доступа укажите остальные ID через запятую. В режиме группы доступ определяется членством.');
 		const localPanel = E('details', {}, [E('summary', {}, 'Большие файлы в Telegram · локальный Bot API')]);
 		const apiStatus = note('Сначала сохраните основные настройки Telegram и Amazon.');
 		const app = E('fieldset');
@@ -447,7 +447,7 @@ return view.extend({
 		localPanel.addEventListener('toggle', function() {
 			if (localPanel.open) checkAPI().catch(function(e) { apiStatus.textContent = e.message; });
 		});
-		telegram.append(note('Для поиска в Z-Library откройте /zlib в Telegram. Каждый пользователь подключает своего бота по @имени. Токен этого бота не нужен.'), localPanel);
+		telegram.append(note('При ручном доступе используйте /zlib в Telegram. Для совместного поиска откройте раздел «Семейный доступ».'), localPanel);
 		const amazon = section('2. Аккаунт Amazon');
 		amazon.appendChild(note('Войдите на сайте Amazon. Бот зарегистрирует клиент Send to Kindle и сохранит ключ доступа на NanoPi. Интеграция неофициальная. Пароль вводите только на сайте Amazon.'));
 		const accounts = E('div'), signIn = E('div');
@@ -537,6 +537,141 @@ return view.extend({
 		const timeout = integer(extra, 'Конвертация, секунд', cfg.conversion_timeout_sec, 10, 86400);
 		const image = text(extra, 'Образ Calibre', cfg.converter_image, 'Оставьте пустым, если не используете Docker.');
 		const memory = text(extra, 'Память Calibre', cfg.converter_memory);
+		const family = section('4. Семейный доступ');
+		const fc = cfg.family && cfg.family.group ? cfg.family : {};
+		const access = choice(family, 'Кто может отправлять книги', [['ids','Список Telegram ID'],['group','Только участники группы']]);
+		access.value = fc.group < 0 ? 'group' : 'ids';
+		const familyOptions = E('div');
+		familyOptions.appendChild(note('Первый Telegram ID в настройках — владелец. В семейном режиме он тоже должен состоять в группе. Назначьте бота администратором закрытой группы. Отправьте от своего имени /group в этой группе и скопируйте ID с минусом.'));
+		const group = text(familyOptions, 'ID группы', fc.group || '');
+		const groupNote = note();
+		function groupNumber() {
+			const raw = group.value.trim();
+			if (!/^-[1-9]\d*$/.test(raw) || !Number.isSafeInteger(Number(raw))) throw new Error('Нужен отрицательный ID группы Telegram.');
+			return Number(raw);
+		}
+		familyOptions.append(bar(button('Проверить группу', async function() {
+			groupNote.textContent = '';
+			const info = await call('family-group', {group:groupNumber()});
+			groupNote.textContent = 'Группа подтверждена · ' + info.title;
+		})), groupNote);
+		group.addEventListener('input', function(){ groupNote.textContent=''; });
+		const device = choice(familyOptions, 'Семейный Kindle', []);
+		function listReaders() {
+			const previous = device.value || fc.target;
+			const keys = [];
+			device.replaceChildren(E('option',{value:''},'Выберите устройство'));
+			selections.forEach(function(row,key) {
+				if (!row.check.checked) return;
+				keys.push(key);
+				const option = E('option',{value:key});
+				option.textContent = row.name.value;
+				device.appendChild(option);
+			});
+			device.value = keys.includes(previous) ? previous : keys.length === 1 ? keys[0] : '';
+		}
+		amazon.addEventListener('change', listReaders);
+		familyOptions.appendChild(bar(button('Обновить список Kindle',listReaders)));
+		function flag(label,checked) {
+			const box = E('input',{type:'checkbox'});
+			box.checked = checked;
+			return field(familyOptions,label,box);
+		}
+		const familyHistory = flag('Общая история отправок',fc.history !== false);
+		const familyInbox = flag('Доступ участников к папке inbox',!!fc.inbox);
+		const familySearch = flag('Поиск через общий аккаунт Z-Library',!!fc.search);
+		const familyQueries = flag('Общая история поиска и кэш',fc.queries !== false);
+		const daily = integer(familyOptions,'Запросов на скачивание на человека за 24 ч',fc.daily || 0,0,1000);
+		familyOptions.appendChild(note('0 отключает личное ограничение. Лимит сервиса остаётся общим. Избранные книги видны всей группе. Заказанные документы попадут в облачную библиотеку Amazon. На NanoPi работает один обработчик.'));
+		family.appendChild(familyOptions);
+		function showFamily() {
+			familyOptions.hidden = access.value !== 'group';
+			workers.disabled = !familyOptions.hidden;
+			if (!familyOptions.hidden) { workers.value = '1'; listReaders(); }
+			familyQueries.disabled = daily.disabled = !familySearch.checked;
+		}
+		access.addEventListener('change',showFamily);
+		familySearch.addEventListener('change',showFamily);
+		showFamily();
+
+		const mt = E('details', {}, [E('summary', {}, 'Общая сессия Telegram · MTProto')]);
+		const mtBox = E('fieldset'), mtStatus = note(), challenge = E('div');
+		mtBox.disabled = !secure;
+		mtBox.appendChild(note('Сначала сохраните семейный режим с поиском и запустите службу. Подключайте только аккаунт владельца. Сессия на роутере имеет доступ к данным аккаунта. Участники смогут искать и заказывать книги от вашего имени. Убедитесь, что у вас есть разрешение на совместное использование.'));
+		const personal = text(mtBox,'Персональный бот Z-Library','','Укажите @имя. Не вводите токен бота.');
+		const mtID = text(mtBox,'api_id приложения','','Можно оставить оба поля пустыми, если локальный Bot API уже настроен через LuCI.');
+		const mtHash = text(mtBox,'api_hash приложения','','','password');
+		mtBox.appendChild(E('a',{href:'https://my.telegram.org/apps',target:'_blank',referrerpolicy:'no-referrer',rel:'noopener noreferrer'},'Моё приложение Telegram ↗'));
+		let ticket = '', lastQR = '', asking = false, mtTimer;
+		async function mtPoll() {
+			window.clearTimeout(mtTimer);
+			if (!secure) return;
+			const s = await call('mt-status',{id:ticket});
+			mtStatus.textContent = (s.linked ? 'Подключено · @' + s.bot : 'Нет активной сессии') + '\n' + (s.message || '');
+			mtLogin.disabled = s.busy || s.linked;
+			mtForget.disabled = mtCheck.disabled = mtLogout.disabled = s.busy || !s.linked;
+			mtID.placeholder = mtHash.placeholder = s.saved ? 'Можно использовать сохранённые данные' : '';
+			if (s.qr && lastQR !== s.qr) {
+				lastQR = s.qr;
+				challenge.replaceChildren(note('Telegram → Настройки → Устройства → Подключить устройство. Не пересылайте этот QR-код.'),
+					E('img',{src:'data:image/png;base64,'+s.qr,alt:'QR для подключения NanoPi',style:'width:18rem;max-width:100%;image-rendering:pixelated'}));
+			}
+			if (s.password && !asking) {
+				asking = true;
+				challenge.replaceChildren();
+				const pass = text(challenge,'Облачный пароль Telegram','','','password');
+				challenge.appendChild(button('Подтвердить вход',async function() {
+					const secret = pass.value;
+					pass.value = '';
+					await call('mt-password',{id:ticket,password:secret});
+					challenge.replaceChildren();
+				}));
+			}
+			if (s.busy) {
+				mtTimer = window.setTimeout(function() {
+					if (root.isConnected) mtPoll().catch(function(e){mtStatus.textContent=e.message;});
+				},2000);
+			} else {
+				challenge.replaceChildren();
+				asking = false; ticket = lastQR = '';
+			}
+		}
+		async function mtAction(action) {
+			if (!secure) throw new Error('Откройте LuCI по HTTPS.');
+			const params = {};
+			if (action==='mt-login') {
+				if (!window.confirm('Разрешить участникам выбранной группы отправлять запросы на поиск и скачивание через вашу сессию?')) return;
+				params.bot_name = personal.value.trim();
+				params.login = {api_id:mtID.value.trim(),api_hash:mtHash.value.trim()};
+				mtHash.value = '';
+			} else if (action==='mt-logout' && !window.confirm('Завершить сессию Telegram на NanoPi для всей группы?')) return;
+			const started = await call(action,params);
+			ticket = started.ticket;
+			await mtPoll();
+		}
+		const mtLogin = button('Войти по QR-коду',function(){return mtAction('mt-login');});
+		const mtCheck = button('Проверить сессию',function(){return mtAction('mt-check');});
+		const mtLogout = button('Завершить сессию',function(){return mtAction('mt-logout');});
+		const mtForget = button('Удалить локальную сессию',async function(){
+			if (!secure || !window.confirm('Сначала завершите сессию NanoPi в Telegram → Настройки → Устройства. Удалить данные входа с роутера без обращения к Telegram?')) return;
+			await call('mt-forget');
+			await mtPoll();
+		});
+		mtBox.append(bar(mtLogin,mtCheck,mtLogout,mtForget,button('Обновить состояние',mtPoll)),mtStatus,challenge);
+		mt.appendChild(mtBox);
+		mt.addEventListener('toggle',function(){
+			if (mt.open) mtPoll().catch(function(e){mtStatus.textContent=e.message;});
+		});
+		family.appendChild(mt);
+		function familySettings(targets) {
+			if (access.value !== 'group') return {group:0};
+			if (!device.value && Object.keys(targets).length===1) device.value=Object.keys(targets)[0];
+			if (!targets[device.value]) throw new Error('Выберите семейный Kindle из отмеченных устройств.');
+			if (!Number.isInteger(Number(daily.value)) || Number(daily.value)<0 || Number(daily.value)>1000)
+				throw new Error('Проверьте лимит запросов на скачивание.');
+			return {group:groupNumber(),target:device.value,search:familySearch.checked,history:familyHistory.checked,
+				queries:familyQueries.checked,inbox:familyInbox.checked,daily:Number(daily.value)};
+		}
 		async function save(apply) {
 			const invalid = extra.querySelector('input:invalid');
 			if (invalid) { extra.open = true; invalid.reportValidity(); return; }
@@ -548,7 +683,7 @@ return view.extend({
 				if (row.check.checked) targets[key] = { account:row.device.account, serial:row.device.serial, label:row.name.value.trim() };
 			});
 			if (apply && !Object.keys(targets).length) throw new Error('Подключите Amazon и отметьте хотя бы один Kindle.');
-			const conf = Object.assign({}, cfg, { targets:targets, telegram_token:token.value.trim(), allowed_users:ids.map(Number),
+			const conf = Object.assign({}, cfg, { family:familySettings(targets), targets:targets, telegram_token:token.value.trim(), allowed_users:ids.map(Number),
 				local_api_dir:local ? local.value.trim() : cfg.local_api_dir, data_dir:dir.value.trim(), max_local_mb:Number(max.value), max_queue_mb:Number(queue.value),
 				workers:Number(workers.value), nice:Number(nice.value), conversion_timeout_sec:Number(timeout.value),
 				converter_image:image.value.trim(), converter_memory:memory.value.trim() });
@@ -558,7 +693,7 @@ return view.extend({
 			notify(apply ? 'Настройки сохранены. Служба запускается.' : 'Сохранено. Для применения перезапустите службу.', 'info');
 			window.setTimeout(function() { window.location.reload(); }, 1200);
 		}
-		configPage.append(telegram, amazon, storage, extra, bar(button('Сохранить и запустить', function() { return save(true); }, 'cbi-button-apply'),
+		configPage.append(telegram, amazon, storage, family, extra, bar(button('Сохранить и запустить', function() { return save(true); }, 'cbi-button-apply'),
 			button('Сохранить', function() { return save(false); })));
 		const service = E('details', { 'class':'cbi-section' }, [E('summary', {}, 'Управление службой'), commands]);
 		const system = note();

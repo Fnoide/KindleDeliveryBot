@@ -61,6 +61,9 @@ func (c *chat) reset() {
 func (c *chat) command(cmd string) (string, Rows, error) {
 	c.p.Gallery, c.p.Z = nil, nil
 	if cmd == "/zlib" || strings.HasPrefix(cmd, "/zlib ") {
+		if c.cfg.family() {
+			return c.openLibrary(strings.TrimSpace(strings.TrimPrefix(cmd, "/zlib")))
+		}
 		return c.zOpen(strings.TrimSpace(strings.TrimPrefix(cmd, "/zlib")))
 	}
 	var r Rows
@@ -80,6 +83,9 @@ func (c *chat) command(cmd string) (string, Rows, error) {
 		if c.cfg.Local == "" {
 			limit = min(limit, 20)
 		}
+		if c.cfg.family() {
+			return c.familyMenu(limit, r)
+		}
 		r.add("📚 Поиск в Z-Library", "zlib")
 		r = append(r, []Button{{"📂 Файлы NanoPi", "inbox:0"}, {"📋 Очередь", "queue:0"}}, []Button{{"📊 NanoPi", "stats"}, {"Помощь", "help"}})
 		return fmt.Sprintf("Отправить на Kindle\n\nПрикрепите файл как документ. Для манги и комиксов можно настроить развороты.\n\nВход до %d МиБ · в Amazon до 200 МБ.", limit), r, nil
@@ -88,10 +94,16 @@ func (c *chat) command(cmd string) (string, Rows, error) {
 	case "/inbox":
 		return c.inbox(0, "")
 	case "/stats":
+		if c.cfg.family() && !c.cfg.owner(c.uid) {
+			return "", nil, stale
+		}
 		return c.stats(), Rows{{{"Обновить", "stats"}}, home}, nil
 	case "/id":
 		return fmt.Sprintf("Ваш Telegram ID — %d", c.uid), Rows{home}, nil
 	case "/help":
+		if c.cfg.family() {
+			return "Прикрепите книгу документом или выберите поиск в меню. Участники группы видят общую историю, если она включена. Черновики и очередь видны только вам.\n\n/start — открыть меню\n/queue — мои задания\n/cancel — удалить текущий черновик", Rows{queueButton, home}, nil
+		}
 		return "Прикрепите книгу документом в этом чате. После выбора формата можно найти обложку в Open Library или прикрепить свою. Кнопка с названием Kindle отправляет файл. Звезда закрепляет устройство в начале списка.\n\n/start — вернуть меню в конец чата\n/zlib — поиск через персонального бота Z-Library\n/queue — черновики, история и повтор\n/inbox — выбрать файл на NanoPi\n/stats — ресурсы NanoPi\n/cancel — удалить текущий черновик", Rows{queueButton, home}, nil
 	}
 	return "Прикрепите книгу, мангу или комикс как документ.", Rows{queueButton, home}, nil
@@ -169,7 +181,30 @@ func (c *chat) devices(mode string) (string, Rows, error) {
 			r.add("🖼 Своя обложка", "cover:"+c.p.Nonce)
 		}
 	}
+	if c.cfg.family() && c.cfg.Family.History {
+		d := c.cfg.Targets[c.cfg.Family.Target]
+		var previous int
+		if c.QueryRow(`SELECT count(*) FROM jobs j JOIN family_jobs f ON f.job_id=j.id
+ WHERE f.scope=? AND j.source=? AND j.state='accepted' AND json_extract(j.dest,'$.account')=? AND json_extract(j.dest,'$.serial')=?`, c.cfg.scope(), name, d.Account, d.Serial).Scan(&previous) == nil && previous > 0 {
+			cover += "\nФайл с таким именем уже отправляли на семейный Kindle."
+		}
+	}
 	targets := slices.Sorted(maps.Keys(c.cfg.Targets))
+	if c.cfg.family() {
+		targets = slices.DeleteFunc(targets, func(key string) bool { return !c.cfg.canTarget(c.uid, key) })
+		slices.SortStableFunc(targets, func(a, b string) int {
+			if a == b {
+				return 0
+			}
+			if a == c.cfg.Family.Target {
+				return -1
+			}
+			if b == c.cfg.Family.Target {
+				return 1
+			}
+			return 0
+		})
+	}
 	for _, fav := range []bool{true, false} {
 		for _, target := range targets {
 			if c.favorite(target) != fav {
@@ -179,10 +214,17 @@ func (c *chat) devices(mode string) (string, Rows, error) {
 			if fav {
 				icon = "⭐"
 			}
-			r = append(r, []Button{{"Отправить · " + c.cfg.Targets[target].Label, "send:" + c.p.Nonce + ":" + target}, {icon, "star:" + c.p.Nonce + ":" + target}})
+			row := []Button{{"Отправить · " + c.cfg.Targets[target].Label, "send:" + c.p.Nonce + ":" + target}}
+			if len(targets) > 1 || !c.cfg.family() {
+				row = append(row, Button{icon, "star:" + c.p.Nonce + ":" + target})
+			}
+			r = append(r, row)
 		}
 	}
 	r = append(r, []Button{{"← Формат", "back:" + c.p.Nonce}, {"Отменить", "cancel:" + c.p.Nonce}})
+	if c.cfg.family() && len(targets) == 1 {
+		return "Отправить на Kindle\n\n" + name + " · " + option.Label + cover, r, nil
+	}
 	return "Куда отправить?\n\n" + name + "\n" + kinds[c.p.Kind] + " · " + option.Label + layoutSummary(mode) + cover + "\n\n☆ закрепляет Kindle в начале списка.", r, nil
 }
 func (c *chat) queued(id int64, output string, d Dest) (string, Rows, error) {
@@ -198,10 +240,15 @@ func (c *chat) click(data string) (string, Rows, error) {
 		page = 0
 	}
 	switch op {
+	case "library", "history", "queries", "stars", "shared":
+		return c.familyClick(op, a, b, page)
 	case "zlib":
+		if c.cfg.family() {
+			return c.openLibrary("")
+		}
 		return c.zOpen("")
 	case "z":
-		if c.p.Z == nil || a != c.p.Nonce {
+		if c.cfg.family() || c.p.Z == nil || a != c.p.Nonce {
 			return "", nil, stale
 		}
 		return c.zAction(b)
@@ -295,6 +342,9 @@ func (c *chat) click(data string) (string, Rows, error) {
 		}
 		return c.devices(c.p.Choice.Mode)
 	case "star", "send":
+		if !c.cfg.canTarget(c.uid, b) {
+			return "", nil, stale
+		}
 		x := Choice{Target: b, Mode: c.p.Choice.Mode}
 		if _, e := c.selection(x.Mode); e != nil {
 			return "", nil, e
@@ -321,6 +371,9 @@ func (c *chat) click(data string) (string, Rows, error) {
 	return "", nil, stale
 }
 func (c *chat) inbox(page int, pick string) (string, Rows, error) {
+	if c.cfg.family() && !c.cfg.owner(c.uid) && !c.cfg.Family.Inbox {
+		return "", nil, stale
+	}
 	if pick == "" {
 		c.p.Nonce = nonce()
 	}

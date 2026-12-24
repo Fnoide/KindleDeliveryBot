@@ -16,6 +16,7 @@ import (
 const mib = 1 << 20
 
 type Config struct {
+	Family     FamilyConfig    `json:"family"`
 	Token      string          `json:"telegram_token"`
 	Users      []int64         `json:"allowed_users"`
 	Root       string          `json:"data_dir"`
@@ -88,6 +89,9 @@ func readConfig(file string, saving bool) (Config, error) {
 		if _, err := loadAccount(c.accountDir, d.Account); err != nil {
 			return c, err
 		}
+	}
+	if err := c.validateFamily(); err != nil {
+		return c, err
 	}
 	if err := checkDataDir(c.Root, saving); err != nil {
 		return c, err

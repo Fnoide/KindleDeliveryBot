@@ -2,7 +2,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 umask 077
-for name in kindlebot fbc boko go-comic-converter; do
+for name in kindlebot kindlemt fbc boko go-comic-converter; do
     test -s "bin/$name" || { echo "Missing bin/$name. Use the ARM64 bundle."; exit 1; }
 done
 case "$(uname -m)" in aarch64|arm64) ;; *) echo "ARM64 required"; exit 1 ;; esac
@@ -55,7 +55,7 @@ if [ -x /etc/init.d/kindlebot ]; then
     if /etc/init.d/kindlebot running >/dev/null 2>&1; then running=1; fi
     /etc/init.d/kindlebot stop
 fi
-for name in kindlebot fbc boko go-comic-converter; do
+for name in kindlebot kindlemt fbc boko go-comic-converter; do
     cp "bin/$name" "/opt/kindlebot/bin/$name.new"
     chmod 755 "/opt/kindlebot/bin/$name.new"
     mv "/opt/kindlebot/bin/$name.new" "/opt/kindlebot/bin/$name"

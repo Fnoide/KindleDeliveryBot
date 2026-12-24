@@ -16,6 +16,13 @@ import (
 )
 
 const schema = `
+CREATE TABLE IF NOT EXISTS family_jobs(job_id INTEGER PRIMARY KEY, scope TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS family_search(scope TEXT, query TEXT, created INTEGER, payload TEXT, PRIMARY KEY(scope,query));
+CREATE TABLE IF NOT EXISTS family_books(scope TEXT, command TEXT, data TEXT, starred INTEGER DEFAULT 0, PRIMARY KEY(scope,command));
+CREATE TABLE IF NOT EXISTS family_downloads(scope TEXT, event INTEGER, uid INTEGER, command TEXT, created INTEGER, job_id INTEGER, PRIMARY KEY(scope,event));
+CREATE INDEX IF NOT EXISTS download_time ON family_downloads(scope,uid,created);
+CREATE TABLE IF NOT EXISTS family_status(scope TEXT PRIMARY KEY, remaining TEXT, updated INTEGER);
+
 CREATE TABLE IF NOT EXISTS prefs(uid INTEGER PRIMARY KEY,prefs TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS jobs(
  id INTEGER PRIMARY KEY AUTOINCREMENT,uid INTEGER NOT NULL,event INTEGER UNIQUE,
@@ -35,9 +42,14 @@ FROM jobs LEFT JOIN job_covers ON job_id=jobs.id WHERE state IN ('draft','pendin
 
 type Store struct {
 	*sql.DB
-	cfg    Config
-	dir    string
-	panels sync.Map // per-chat locks shared by the poller and queue workers
+	cfg     Config
+	dir     string
+	pending sync.Map
+	slots   chan struct{}
+	heavy   chan struct{}
+	remote  remoteFn
+	tasks   sync.WaitGroup
+	panels  sync.Map // per-chat locks shared by the poller and queue workers
 }
 type Prefs struct {
 	Gallery   *gallery          `json:"gallery,omitempty"`
@@ -79,7 +91,7 @@ func openStore(c Config) (*Store, error) {
 		db.Close()
 		return nil, e
 	}
-	return &Store{DB: db, cfg: c, dir: filepath.Join(c.Root, "jobs")}, nil
+	return &Store{DB: db, cfg: c, slots: make(chan struct{}, 8), heavy: make(chan struct{}, 1), remote: runRemote, dir: filepath.Join(c.Root, "jobs")}, nil
 }
 func (s *Store) folder(id int64) string { return filepath.Join(s.dir, strconv.FormatInt(id, 10)) }
 func (s *Store) recover() error {
@@ -228,6 +240,11 @@ func (s *Store) publish(uid int64, event any, d Dest, mode, name, output string,
 	if e != nil {
 		return 0, e
 	}
+	if s.cfg.family() {
+		if _, e = tx.Exec("INSERT INTO family_jobs VALUES(?,?)", id, s.cfg.scope()); e != nil {
+			return 0, e
+		}
+	}
 	if len(cover) > 0 {
 		if _, e = tx.Exec("INSERT INTO job_covers VALUES(?,?)", id, cover); e != nil {
 			return 0, e
@@ -302,6 +319,9 @@ func (s *Store) draft(uid, id int64) (string, int64, error) {
 // A draft occupies queue space but cannot be claimed until the user picks a
 // destination. A repeated button press cannot submit the same file twice.
 func (s *Store) submit(uid, id int64, x Choice) (string, error) {
+	if !s.cfg.canTarget(uid, x.Target) {
+		return "", stale
+	}
 	name, size, e := s.draft(uid, id)
 	if e != nil {
 		return "", e
@@ -327,14 +347,27 @@ func (s *Store) submit(uid, id int64, x Choice) (string, error) {
 		}
 	}
 	raw, _ := json.Marshal(dest)
-	r, e := s.Exec("UPDATE jobs SET dest=?,mode=?,output=?,state='pending' WHERE uid=? AND id=? AND state='draft'", string(raw), x.Mode, output, uid, id)
+	tx, e := s.Begin()
+	if e != nil {
+		return "", e
+	}
+	defer tx.Rollback()
+	r, e := tx.Exec("UPDATE jobs SET dest=?,mode=?,output=?,state='pending' WHERE uid=? AND id=? AND state='draft'", string(raw), x.Mode, output, uid, id)
 	if e != nil {
 		return "", e
 	}
 	if n, _ := r.RowsAffected(); n != 1 {
 		return "", stale
 	}
-	return output, nil
+	if s.cfg.family() {
+		_, e = tx.Exec("INSERT OR REPLACE INTO family_jobs VALUES(?,?)", id, s.cfg.scope())
+	} else {
+		_, e = tx.Exec("DELETE FROM family_jobs WHERE job_id=?", id)
+	}
+	if e != nil {
+		return "", e
+	}
+	return output, tx.Commit()
 }
 
 func (s *Store) change(uid, id int64, cancel bool) error {

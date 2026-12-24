@@ -9,7 +9,7 @@ mkdir -p root/www/cgi-bin root/etc/init.d root/etc/kindlebot/amazon root/lib roo
 export base PATH="$base/mock:$PATH"
 cp -R "$project/openwrt" "$project/install.sh" "$project/config.example.json" pkg/
 sed -E 's#/(www|etc|usr|mnt|proc|opt|lib)/#../root/\1/#g' pkg/openwrt/install.sh >pkg/openwrt/test.sh
-for bin in kindlebot fbc boko go-comic-converter; do echo test > "pkg/bin/$bin"; done
+for bin in kindlebot kindlemt fbc boko go-comic-converter; do echo test > "pkg/bin/$bin"; done
 echo '{"targets":{}}' > root/etc/kindlebot/config.json
 echo fake >root/etc/kindlebot/amazon/record
 echo saved >root/opt/kindlebot/data/queue.sqlite
@@ -39,6 +39,7 @@ run() {
     : >bot.log
     sh pkg/openwrt/test.sh --deps
     cmp pkg/install.sh root/usr/bin/kindlebot-update
+    cmp pkg/bin/kindlemt root/opt/kindlebot/bin/kindlemt
     cmp pkg/openwrt/luci/kindlebot.js root/www/luci-static/resources/view/kindlebot.js
     grep -qx fake root/etc/kindlebot/amazon/record
     grep -qx saved root/opt/kindlebot/data/queue.sqlite

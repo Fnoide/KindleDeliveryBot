@@ -6,17 +6,24 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/Fnoide/KindleDeliveryBot/internal/mtwire"
 )
 
-// Z-Library personal bots accept commands from their owner. Prepare drafts
-// for the owner's Telegram client, never poll a second bot or impersonate
-// the account. Only explicitly forwarded text and files enter this bot.
+// Manual mode holds forwarded entries. Shared mode accepts commands only
+// from the pinned personal bot's results or their local cache.
 type zSession struct {
-	Candidate string  `json:"candidate,omitempty"`
-	Query     string  `json:"query,omitempty"`
-	Format    string  `json:"format,omitempty"`
-	Russian   bool    `json:"russian,omitempty"`
-	Books     []zBook `json:"books,omitempty"`
+	Shared    bool        `json:"shared,omitempty"`
+	Scope     string      `json:"scope,omitempty"`
+	Page      mtwire.Page `json:"page,omitempty"`
+	Busy      string      `json:"busy,omitempty"`
+	Selected  int         `json:"selected,omitempty"`
+	Keys      []string    `json:"keys,omitempty"`
+	Candidate string      `json:"candidate,omitempty"`
+	Query     string      `json:"query,omitempty"`
+	Format    string      `json:"format,omitempty"`
+	Russian   bool        `json:"russian,omitempty"`
+	Books     []zBook     `json:"books,omitempty"`
 }
 
 func forwardedBook(m Message) bool {

@@ -12,7 +12,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -37,23 +36,37 @@ func pause(ctx context.Context, d time.Duration) bool {
 }
 
 func (b *Bot) process(ctx context.Context, j Job) error {
-	if !slices.Contains(b.cfg.Users, j.UID) || !b.cfg.enabled(j.Dest) {
+	if !b.validJob(ctx, j) {
 		return b.finish(j, "failed", "Пользователь или Kindle отключён. Откройте /start", 0)
 	}
 	state, msg := "accepted", "Amazon обработает книгу. Синхронизируйте библиотеку Kindle."
+	unlock, err := b.conversionLock(ctx)
+	if err != nil {
+		return b.finish(j, "failed", "Обработка прервана. Повторите из очереди.", 0)
+	}
+	if b.cfg.family() && !enoughMemory(192) {
+		unlock()
+		return b.finish(j, "pending", "Ожидание свободной памяти", 30)
+	}
 	file, err := b.cfg.convert(ctx, j, b.folder(j.ID))
+	unlock()
 	if err != nil {
 		state = "failed"
 		msg = "Ошибка конвертации. Проверьте формат, отсутствие DRM и свободное место."
 		if strings.Contains(err.Error(), "нужен Calibre") || err == errPages || err == errResolution || err == errSymbols || err == errLayout || err == errPDF || err == errPDFMemory || err == errCoverBook || err == errCoverFile || err == errCoverRequired {
 			msg = err.Error()
 		}
+	} else if b.cfg.family() && !b.validJob(ctx, j) {
+		return b.finish(j, "failed", "Не удалось подтвердить доступ перед отправкой.", 0)
 	} else if err = b.cfg.deliver(ctx, j, file); err != nil {
 		state = "failed"
 		msg = err.Error()
 	}
 	if err = b.finish(j, state, msg, 0); err != nil {
 		return err
+	}
+	if b.cfg.family() && !b.allowed(ctx, j.UID) {
+		return nil
 	}
 	return b.result(ctx, j, state, msg)
 }
@@ -86,7 +99,7 @@ func (b *Bot) run(parent context.Context) error {
 	}
 	ctx, cancel := context.WithCancel(parent)
 	var wg sync.WaitGroup
-	defer func() { cancel(); wg.Wait() }()
+	defer func() { cancel(); wg.Wait(); b.tasks.Wait() }()
 	for range b.cfg.Workers {
 		wg.Go(func() { b.worker(ctx) })
 	}
