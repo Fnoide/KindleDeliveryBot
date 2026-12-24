@@ -20,9 +20,33 @@ func metadata(f io.ReaderAt, size int64, name string) (string, string) {
 	if extension(name) != "epub" {
 		return title, author
 	}
+	pkg, ok := readMetadata(f, size)
+	if !ok {
+		return title, author
+	}
+	for _, v := range pkg.Title {
+		if t := fieldText(v, 100); t != "" {
+			title = t
+			break
+		}
+	}
+	if a := fieldText(strings.Join(pkg.Authors, ", "), 60); a != "" {
+		author = a
+	}
+	return title, author
+}
+
+type packageMetadata struct {
+	Title       []string `xml:"metadata>title"`
+	Authors     []string `xml:"metadata>creator"`
+	Identifiers []string `xml:"metadata>identifier"`
+}
+
+func readMetadata(f io.ReaderAt, size int64) (packageMetadata, bool) {
+	var pkg packageMetadata
 	z, err := zip.NewReader(f, size)
 	if err != nil {
-		return title, author
+		return pkg, false
 	}
 	decode := func(entry string, n int64, dst any) bool {
 		file, e := z.Open(entry)
@@ -37,24 +61,11 @@ func metadata(f io.ReaderAt, size int64, name string) (string, string) {
 			Path string `xml:"full-path,attr"`
 		} `xml:"rootfiles>rootfile"`
 	}
-	var pkg struct {
-		Title   []string `xml:"metadata>title"`
-		Authors []string `xml:"metadata>creator"`
-	}
 	if !decode("META-INF/container.xml", 64<<10, &container) || len(container.Files) == 0 ||
 		!decode(container.Files[0].Path, 2<<20, &pkg) {
-		return title, author
+		return pkg, false
 	}
-	for _, v := range pkg.Title {
-		if t := fieldText(v, 100); t != "" {
-			title = t
-			break
-		}
-	}
-	if a := fieldText(strings.Join(pkg.Authors, ", "), 60); a != "" {
-		author = a
-	}
-	return title, author
+	return pkg, true
 }
 
 func fieldText(s string, maxRunes int) string {

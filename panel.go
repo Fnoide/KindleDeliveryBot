@@ -94,10 +94,20 @@ func (b *Bot) handle(ctx context.Context, u Update) error {
 		if errors.Is(e, stale) && p.Text != "" {
 			return nil
 		}
-	} else if p.WaitCover && !strings.HasPrefix(strings.TrimSpace(m.Text), "/") {
+	} else if m.Document == nil && m.Text != "" && !strings.HasPrefix(strings.TrimSpace(m.Text), "/") && (p.Z != nil || zForward(m)) {
+		text, rows, e = c.zInput(m)
+	} else if p.Gallery != nil && m.Document == nil && m.Text != "" && !strings.HasPrefix(strings.TrimSpace(m.Text), "/") {
+		if m.Origin != nil || strings.ContainsAny(m.Text, "\r\n") || len([]rune(m.Text)) > 260 || strings.Contains(m.Text, "/book_") {
+			text, rows, e = c.galleryPage("Для поиска в Open Library введите запрос одной строкой. Для Z-Library откройте /zlib.")
+		} else {
+			text, rows, e = c.coverAction("requery", m.Text)
+		}
+	} else if p.WaitCover && !strings.HasPrefix(strings.TrimSpace(m.Text), "/") && !forwardedBook(m) {
 		text, rows, e = c.receiveCover(m)
 	} else if d := m.Document; d != nil {
-		text, rows, e = c.document(*d)
+		doc := *d
+		doc.Name = tidyBookName(doc.Name)
+		text, rows, e = c.document(doc)
 	} else if len(m.Photo) > 0 && p.Text != "" {
 		return nil
 	} else {
@@ -112,6 +122,7 @@ func (b *Bot) handle(ctx context.Context, u Update) error {
 		text, rows, e = c.command(cmd)
 	}
 	if e != nil {
+		c.p.Gallery, c.p.Z = nil, nil
 		text = e.Error()
 		rows = Rows{queueButton, home}
 	}

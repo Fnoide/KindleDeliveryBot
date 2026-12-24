@@ -50,6 +50,7 @@ var queueButton = []Button{{"📋 Очередь", "queue:0"}}
 var kinds = map[string]string{"book": "Книга", "manga": "Манга", "comic": "Комикс"}
 
 func (c *chat) reset() {
+	c.p.Gallery, c.p.Z = nil, nil
 	c.p.WaitCover = false
 	c.p.Choice = Choice{}
 	c.p.Draft = 0
@@ -58,6 +59,10 @@ func (c *chat) reset() {
 	c.p.Nonce = nonce()
 }
 func (c *chat) command(cmd string) (string, Rows, error) {
+	c.p.Gallery, c.p.Z = nil, nil
+	if cmd == "/zlib" || strings.HasPrefix(cmd, "/zlib ") {
+		return c.zOpen(strings.TrimSpace(strings.TrimPrefix(cmd, "/zlib")))
+	}
 	var r Rows
 	switch cmd {
 	case "/start", "/send", "/cancel":
@@ -75,6 +80,7 @@ func (c *chat) command(cmd string) (string, Rows, error) {
 		if c.cfg.Local == "" {
 			limit = min(limit, 20)
 		}
+		r.add("📚 Поиск в Z-Library", "zlib")
 		r = append(r, []Button{{"📂 Файлы NanoPi", "inbox:0"}, {"📋 Очередь", "queue:0"}}, []Button{{"📊 NanoPi", "stats"}, {"Помощь", "help"}})
 		return fmt.Sprintf("Отправить на Kindle\n\nПрикрепите файл как документ. Для манги и комиксов можно настроить развороты.\n\nВход до %d МиБ · в Amazon до 200 МБ.", limit), r, nil
 	case "/queue":
@@ -86,7 +92,7 @@ func (c *chat) command(cmd string) (string, Rows, error) {
 	case "/id":
 		return fmt.Sprintf("Ваш Telegram ID — %d", c.uid), Rows{home}, nil
 	case "/help":
-		return "Прикрепите книгу документом в этом чате. После выбора формата можно прикрепить свою обложку. Кнопка с названием Kindle отправляет файл. Звезда закрепляет устройство в начале списка.\n\n/start — вернуть меню в конец чата\n/queue — черновики, история и повтор\n/inbox — выбрать файл на NanoPi\n/stats — ресурсы NanoPi\n/cancel — удалить текущий черновик", Rows{queueButton, home}, nil
+		return "Прикрепите книгу документом в этом чате. После выбора формата можно найти обложку в Open Library или прикрепить свою. Кнопка с названием Kindle отправляет файл. Звезда закрепляет устройство в начале списка.\n\n/start — вернуть меню в конец чата\n/zlib — поиск через персонального бота Z-Library\n/queue — черновики, история и повтор\n/inbox — выбрать файл на NanoPi\n/stats — ресурсы NanoPi\n/cancel — удалить текущий черновик", Rows{queueButton, home}, nil
 	}
 	return "Прикрепите книгу, мангу или комикс как документ.", Rows{queueButton, home}, nil
 }
@@ -138,6 +144,7 @@ func (c *chat) devices(mode string) (string, Rows, error) {
 	if e != nil {
 		return "", nil, e
 	}
+	c.p.Gallery = nil
 	c.p.Choice = Choice{Mode: mode}
 	c.p.Nonce = nonce()
 	name, _, e := c.draft(c.uid, c.p.Draft)
@@ -154,6 +161,7 @@ func (c *chat) devices(mode string) (string, Rows, error) {
 		if mode == "cover" && !has {
 			return c.coverPrompt("")
 		}
+		r.add("🔎 Найти обложку · Open Library", "lookup:"+c.p.Nonce)
 		if has {
 			cover = "\nОбложка · своя"
 			r = append(r, []Button{{"Заменить обложку", "cover:" + c.p.Nonce}, {"Убрать", "uncover:" + c.p.Nonce}})
@@ -190,11 +198,19 @@ func (c *chat) click(data string) (string, Rows, error) {
 		page = 0
 	}
 	switch op {
+	case "zlib":
+		return c.zOpen("")
+	case "z":
+		if c.p.Z == nil || a != c.p.Nonce {
+			return "", nil, stale
+		}
+		return c.zAction(b)
 	case "home":
 		return c.command("/start")
 	case "stats", "help":
 		return c.command("/" + op)
 	case "queue":
+		c.p.Gallery, c.p.Z = nil, nil
 		return c.queue(page)
 	case "inbox":
 		return c.inbox(page, "")
@@ -255,6 +271,8 @@ func (c *chat) click(data string) (string, Rows, error) {
 		return c.ask()
 	case "format":
 		return c.devices(b)
+	case "lookup", "bytitle", "byisbn", "browse", "pickcover":
+		return c.coverAction(op, b)
 	case "cover":
 		return c.coverPrompt("")
 	case "coverback":

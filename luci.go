@@ -19,17 +19,20 @@ import (
 // rpcd invokes the plugin once per call. Configuration passes via stdin only.
 // No credentials are returned to LuCI, even to administrators.
 type setupRequest struct {
-	CoverSize int64    `json:"cover_size"`
-	Spread    string   `json:"spread"`
-	Direction string   `json:"direction"`
-	Kind      string   `json:"kind"`
-	Login     apiLogin `json:"login"`
-	Revision  string   `json:"revision"`
-	ID        string   `json:"id"`
-	URL       string   `json:"url"`
-	Name      string   `json:"name"`
-	Size      int64    `json:"size"`
-	Choice    Choice   `json:"choice"`
+	CoverID   int64      `json:"cover_id"`
+	Query     coverQuery `json:"query"`
+	Work      string     `json:"work"`
+	CoverSize int64      `json:"cover_size"`
+	Spread    string     `json:"spread"`
+	Direction string     `json:"direction"`
+	Kind      string     `json:"kind"`
+	Login     apiLogin   `json:"login"`
+	Revision  string     `json:"revision"`
+	ID        string     `json:"id"`
+	URL       string     `json:"url"`
+	Name      string     `json:"name"`
+	Size      int64      `json:"size"`
+	Choice    Choice     `json:"choice"`
 }
 type rpcRequest struct {
 	Settings string `json:"settings"`
@@ -160,6 +163,22 @@ func rpcCall(ctx context.Context, file, method string, req rpcRequest) (Params, 
 			return nil, errors.New("проверьте параметры Kindle")
 		}
 		switch req.Action {
+		case "cover-search", "cover-editions":
+			if _, err := loadConfig(file); err != nil {
+				return nil, err
+			}
+			var res coverResults
+			var err error
+			if req.Action == "cover-search" {
+				res, err = catalog.search(ctx, p.Query)
+			} else {
+				res.Work = p.Work
+				err = catalog.editions(ctx, &res)
+			}
+			if err != nil {
+				return nil, err
+			}
+			return Params{"results": res}, nil
 		case "formats":
 			c, e := loadConfig(file)
 			if e != nil {
@@ -184,8 +203,8 @@ func rpcCall(ctx context.Context, file, method string, req rpcRequest) (Params, 
 			return localStatus(ctx, file), nil
 		case "local-install", "local-cloud":
 			return requestLocal(file, req.Action, p)
-		case "prepare", "upload", "discard":
-			return uploadAction(file, req.Action, p)
+		case "prepare", "upload", "discard", "stage", "book-info":
+			return uploadAction(ctx, file, req.Action, p)
 		default:
 			return amazonSetup(ctx, file, req.Action, p)
 		}
@@ -240,12 +259,12 @@ func serveRPC(parent context.Context, file, op, method string, r io.Reader, w io
 
 // LuCI's authenticated cgi-upload writes to the data partition. Only a
 // complete upload with a generated name is published to the SQLite worker.
-func uploadAction(file, action string, p setupRequest) (Params, error) {
+func uploadAction(ctx context.Context, file, action string, p setupRequest) (Params, error) {
 	c, e := loadConfig(file)
 	if e != nil {
 		return nil, e
 	}
-	if action == "prepare" {
+	if action == "prepare" || action == "stage" {
 		p.ID = rand.Text()
 	}
 	if !accountID.MatchString(p.ID) {
@@ -270,10 +289,13 @@ func uploadAction(file, action string, p setupRequest) (Params, error) {
 	if e != nil {
 		return nil, e
 	}
-	if p.CoverSize < 0 || p.CoverSize > maxCover || p.CoverSize > 0 && !coverAllowed(name, p.Choice.Mode) {
+	if p.CoverID < 0 || p.CoverID > 9999999999 || p.CoverID != 0 && p.CoverSize != 0 {
 		return nil, errCoverFile
 	}
-	if p.Choice.Mode == "cover" && p.CoverSize == 0 {
+	if p.CoverSize < 0 || p.CoverSize > maxCover || (p.CoverSize > 0 || p.CoverID != 0 || action == "stage" || action == "book-info") && !coverAllowed(name, p.Choice.Mode) {
+		return nil, errCoverFile
+	}
+	if p.Choice.Mode == "cover" && p.CoverSize == 0 && p.CoverID == 0 && action != "stage" && action != "book-info" {
 		return nil, errCoverRequired
 	}
 	if p.Size <= 0 || p.Size > c.Max*mib {
@@ -282,7 +304,7 @@ func uploadAction(file, action string, p setupRequest) (Params, error) {
 	if _, layout := parseLayout(p.Choice.Mode); !layout && output == name && p.Size > amazonLimit {
 		return nil, errTooBig
 	}
-	if action == "prepare" {
+	if action == "prepare" || action == "stage" {
 		if freeSpace(c.Root) < p.Size+p.CoverSize+64*mib {
 			return nil, errors.New("Недостаточно места на накопителе")
 		}
@@ -296,7 +318,7 @@ func uploadAction(file, action string, p setupRequest) (Params, error) {
 			}
 		}
 		task := Params{"id": p.ID, "path": path}
-		if p.CoverSize > 0 {
+		if p.CoverSize > 0 || action == "stage" {
 			task["cover_path"] = coverPath
 		}
 		return task, nil
@@ -308,8 +330,19 @@ func uploadAction(file, action string, p setupRequest) (Params, error) {
 	if e = os.Chmod(path, 0600); e != nil {
 		return nil, e
 	}
+	if action == "book-info" {
+		return Params{"query": suggestQuery(path, tidyBookName(name))}, nil
+	}
+	if action != "upload" {
+		return nil, errors.New("Неизвестный шаг загрузки")
+	}
 	var cover []byte
-	if p.CoverSize > 0 {
+	if p.CoverID > 0 {
+		cover, e = catalog.download(ctx, p.CoverID)
+		if e != nil {
+			return nil, e
+		}
+	} else if p.CoverSize > 0 {
 		defer os.Remove(coverPath)
 		st, err := os.Lstat(coverPath)
 		if err != nil || !st.Mode().IsRegular() || st.Size() != p.CoverSize {

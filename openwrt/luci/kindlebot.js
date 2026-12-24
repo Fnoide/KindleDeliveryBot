@@ -134,7 +134,8 @@ return view.extend({
 			configTab.classList.toggle('cbi-button-positive', settings);
 		}
 		root.append(bar(health, button('Обновить статус', refresh)), bar(sendTab, configTab), uploadPage, configPage);
-		const send = section('Отправить через Amazon');
+		const form = E('fieldset'), send = section('Отправить через Amazon');
+		form.appendChild(send);
 		const blocked = note('Завершите настройку и запустите службу, чтобы отправлять книги.');
 		const saved = cfg.targets || {};
 		const file = field(send, 'Книга или том', E('input', { 'type': 'file' }),
@@ -152,9 +153,10 @@ return view.extend({
 		const cover = field(coverRow, 'Своя обложка', E('input', {type:'file', accept:'image/jpeg,image/png,image/webp'}),
 			'JPEG, PNG или WebP до 8 МиБ и 12 Мп.');
 		const coverInfo = note();
-		const preview = E('img', {alt:'Обложка', style:'max-height:9rem;max-width:7rem;object-fit:contain'});
-		let coverModes = [], previewURL = '';
+		const preview = E('img', {referrerpolicy:'no-referrer', alt:'Обложка', style:'max-height:9rem;max-width:7rem;object-fit:contain'});
+		let coverModes = [], previewURL = '', chosenCover = 0, staged = null;
 		function clearCover() {
+			chosenCover = 0;
 			cover.value = '';
 			if (previewURL) URL.revokeObjectURL(previewURL);
 			previewURL = '';
@@ -166,6 +168,7 @@ return view.extend({
 		clearCover();
 		send.appendChild(coverRow);
 		cover.addEventListener('change', function() {
+			chosenCover = 0;
 			if (previewURL) URL.revokeObjectURL(previewURL);
 			previewURL = '';
 			const img = cover.files[0];
@@ -181,6 +184,107 @@ return view.extend({
 				preview.hidden = false;
 			} else preview.hidden = true;
 		});
+		const search = E('details', {}, [E('summary', {}, 'Найти обложку в Open Library')]);
+		const title = text(search, 'Название или ISBN', '');
+		const author = text(search, 'Автор', '');
+		title.maxLength = 150;
+		author.maxLength = 100;
+		const searchInfo = note(), gallery = bar();
+		function discardStage() {
+			if (staged) call('discard', {id:staged.id}).catch(function() {});
+			staged = null;
+		}
+		function resetSearch() {
+			search.open = false;
+			title.value = author.value = searchInfo.textContent = '';
+			gallery.replaceChildren();
+		}
+		function coverURL(id) {
+			return 'https://covers.openlibrary.org/b/id/' + id + '-M.jpg?default=false';
+		}
+		function showResults(hits) {
+			gallery.replaceChildren();
+			searchInfo.textContent = hits.length ? 'Нажмите на обложку, чтобы выбрать её.' :
+				'Обложек не нашлось. Попробуйте другое название или уберите автора.';
+			hits.forEach(function(hit, index) {
+				const btn = button('Выбрать №' + (index + 1), function() {
+					clearCover();
+					chosenCover = hit.id;
+					preview.src = coverURL(hit.id);
+					preview.hidden = removeCover.hidden = false;
+					search.open = false;
+				});
+				btn.title = [hit.title, hit.author].filter(Boolean).join(' · ');
+				btn.appendChild(E('img', {src:coverURL(hit.id), alt:'№' + (index+1), loading:'lazy',
+					referrerpolicy:'no-referrer', style:'display:block;width:6rem;height:9rem;object-fit:contain'}));
+				btn.style.height = 'auto';
+				gallery.appendChild(btn);
+			});
+		}
+		async function inspectBook() {
+			const f = file.files[0];
+			if (!f || !target.value || !format.value) throw new Error('Выберите файл, формат и Kindle.');
+			if (!/\.(?:fb2(?:\.zip)?|fbz|epub)$/i.test(f.name)) {
+				title.value = f.name.replace(/\.[^.]+$/, '').replace(/_/g, ' ').slice(0,150);
+				author.value = '';
+				gallery.replaceChildren();
+				searchInfo.textContent = 'Для этого формата взято имя файла. Проверьте название перед поиском.';
+				return;
+			}
+			const params = { choice:{target:target.value,mode:format.value}, name:f.name, size:f.size };
+			form.disabled = true;
+			try {
+				searchInfo.textContent = 'Читаем данные книги на NanoPi…';
+				if (!staged) {
+					staged = await call('stage', params);
+					progress.hidden = false;
+					progress.value = 0;
+					await upload(f, staged.path, progress);
+				}
+				params.id = staged.id;
+				const q = (await call('book-info', params)).query;
+				title.value = q.title || q.isbn || '';
+				author.value = q.author || '';
+				gallery.replaceChildren();
+				searchInfo.textContent = title.value ? 'Проверьте данные и нажмите «Найти обложки».' : 'Введите название книги или ISBN.';
+			} catch(e) {
+				discardStage();
+				searchInfo.textContent = e.message;
+			} finally {
+				form.disabled = false;
+				progress.hidden = true;
+			}
+		}
+		async function findCovers() {
+			const q = {title:title.value.trim(),author:author.value.trim()};
+			if (!q.title) throw new Error('Укажите название или ISBN.');
+			const isbn = q.title.replace(/[- ]/g,'').toUpperCase();
+			if (/^(?:\d{9}[\dX]|97[89]\d{10})$/.test(isbn)) {
+				q.isbn = isbn;
+				q.title = q.author = '';
+			}
+			gallery.replaceChildren();
+			searchInfo.textContent = 'Ищем обложки…';
+			form.disabled = true;
+			try {
+				const res = (await call('cover-search', {query:q})).results;
+				const hits = res.hits || [];
+				if (res.work && hits.length < 18) {
+					try {
+						const more = (await call('cover-editions', {work:res.work})).results;
+						(more.hits || []).forEach(function(h) {
+							if (!hits.some(x=>x.id === h.id)) hits.push({id:h.id,title:res.title,author:res.author});
+						});
+					} catch(e) { if (!hits.length) throw e; }
+				}
+				showResults(hits.slice(0,18));
+			} catch(e) {
+				searchInfo.textContent = e.message;
+			} finally { form.disabled = false; }
+		}
+		search.append(note('Данные можно прочитать на NanoPi из FB2, FBZ, FB2.ZIP или EPUB. В других форматах используется имя файла. В Open Library уйдут только поля поиска после нажатия «Найти обложки».'),
+			bar(button('Заполнить из файла', inspectBook), button('Найти обложки', findCovers)), searchInfo, gallery);
+		coverRow.appendChild(search);
 		function showCover() {
 			coverRow.hidden = format.disabled || !coverModes.includes(format.value);
 			if (coverRow.hidden) return clearCover();
@@ -233,7 +337,7 @@ return view.extend({
 			spreadRow.hidden = directionRow.hidden = true;
 			return updateFormats();
 		}
-		file.addEventListener('change', function() { kind.value = ''; feedback.textContent = ''; return resetLayout(); });
+		file.addEventListener('change', function() { discardStage(); resetSearch(); kind.value = ''; feedback.textContent = ''; return resetLayout(); });
 		kind.addEventListener('change', resetLayout);
 		spread.addEventListener('change', function() { direction.value = ''; directionRow.hidden = true; return updateFormats(); });
 		direction.addEventListener('change', updateFormats);
@@ -244,12 +348,13 @@ return view.extend({
 			const f = file.files[0];
 			if (!f || !target.value || format.disabled || !format.value) throw new Error('Выберите файл, тип издания, формат и Kindle.');
 			const params = { choice: { target: target.value, mode: format.value }, size: f.size, name: f.name };
-			const img = coverRow.hidden ? null : cover.files[0];
-			if (format.value === 'cover' && !img) throw new Error('Сначала выберите обложку.');
+			const img = coverRow.hidden || chosenCover ? null : cover.files[0];
+			if (!coverRow.hidden && chosenCover) params.cover_id = chosenCover;
+			if (format.value === 'cover' && !img && !params.cover_id) throw new Error('Сначала выберите обложку.');
 			if (img) params.cover_size = img.size;
-			removeCover.disabled = cover.disabled = file.disabled = kind.disabled = spread.disabled = direction.disabled = target.disabled = format.disabled = true;
+			form.disabled = true;
 			try {
-				const task = await call('prepare', params);
+				const task = staged || await call('prepare', params);
 				params.id = task.id;
 				progress.hidden = false; progress.value = 0;
 				if (img) {
@@ -258,28 +363,33 @@ return view.extend({
 					await upload(img, task.cover_path, progress);
 					progress.value = 0;
 				}
-				feedback.textContent = 'Загрузка на NanoPi…';
-				await upload(f, task.path, progress);
+				if (!staged) {
+					feedback.textContent = 'Загрузка на NanoPi…';
+					await upload(f, task.path, progress);
+				}
 				feedback.textContent = 'Добавление в очередь…';
 				const result = await call('upload', params);
 				feedback.textContent = 'Задание №' + result.job + ' в очереди. Результат придёт первому пользователю Telegram из настроек. История доступна по /queue.';
+				staged = null;
+				resetSearch();
 				file.value = '';
 				kind.value = '';
 				resetLayout();
 			} catch (e) {
+				staged = null;
 				if (!params.id) throw e;
 				call('discard', params).catch(function() {});
 				feedback.textContent = 'Не удалось подтвердить добавление. Перед повтором проверьте /queue.';
 				throw e;
 			} finally {
 				progress.hidden = true;
-				removeCover.disabled = cover.disabled = file.disabled = spread.disabled = direction.disabled = false;
+				form.disabled = false;
 				kind.disabled = target.disabled = format.disabled = !kind.value;
 			}
 		}
 		send.append(note('Книга попадёт в облачную библиотеку Amazon.'),
 			bar(button('Отправить', sendFile, 'cbi-button-apply')), progress, feedback);
-		uploadPage.append(blocked, send);
+		uploadPage.append(blocked, form);
 		const telegram = section('1. Telegram');
 		const token = text(telegram, 'Токен от BotFather', '', 'Сохранённый токен можно оставить без изменений.', 'password');
 		token.disabled = !secure;
@@ -337,7 +447,7 @@ return view.extend({
 		localPanel.addEventListener('toggle', function() {
 			if (localPanel.open) checkAPI().catch(function(e) { apiStatus.textContent = e.message; });
 		});
-		telegram.appendChild(localPanel);
+		telegram.append(note('Для поиска в Z-Library откройте /zlib в Telegram. Каждый пользователь подключает своего бота по @имени. Токен этого бота не нужен.'), localPanel);
 		const amazon = section('2. Аккаунт Amazon');
 		amazon.appendChild(note('Войдите на сайте Amazon. Бот зарегистрирует клиент Send to Kindle и сохранит ключ доступа на NanoPi. Интеграция неофициальная. Пароль вводите только на сайте Amazon.'));
 		const accounts = E('div'), signIn = E('div');

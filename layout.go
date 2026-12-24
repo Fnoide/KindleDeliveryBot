@@ -143,6 +143,7 @@ func (c *chat) ask() (string, Rows, error) {
 	if kinds[c.p.Kind] == "" {
 		return "", nil, stale
 	}
+	c.p.Gallery = nil
 	c.p.Nonce = nonce()
 	c.p.Choice = Choice{}
 	q := c.cfg.question(name, size, c.p.Kind, c.p.Spread, c.p.Direction)

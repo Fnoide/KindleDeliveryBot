@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"os"
@@ -42,7 +43,14 @@ type Message struct {
 	From, Chat User
 	Text       string
 	Document   *Doc
-	Photo      []struct {
+	Origin     *struct {
+		Type   string
+		Sender struct {
+			IsBot    bool `json:"is_bot"`
+			Username string
+		} `json:"sender_user"`
+	} `json:"forward_origin"`
+	Photo []struct {
 		Doc
 		Width, Height int64
 	}
@@ -63,6 +71,7 @@ type Button struct {
 type Rows [][]Button
 type Params map[string]any
 
+var errPreview = errors.New("Telegram не смог показать обложку")
 var errPanelMissing = errors.New("сообщение больше недоступно")
 
 func (t *Telegram) call(ctx context.Context, method string, params Params, out any) error {
@@ -99,6 +108,9 @@ func (t *Telegram) call(ctx context.Context, method string, params Params, out a
 			strings.Contains(desc, "message edit time expired"):
 			return errPanelMissing
 		}
+		if params["rich_message"] != nil {
+			return errPreview
+		}
 	}
 	if e != nil || !reply.OK {
 		return fmt.Errorf("Telegram %s HTTP %d", method, resp.StatusCode)
@@ -109,9 +121,26 @@ func (t *Telegram) call(ctx context.Context, method string, params Params, out a
 	return nil
 }
 func (t *Telegram) panel(ctx context.Context, uid, id int64, text string, rows Rows) (int64, error) {
-	args := Params{"chat_id": uid, "text": text, "reply_markup": Params{"inline_keyboard": rows}}
+	keys, preview := rows.keyboard()
+	args := Params{"chat_id": uid, "text": text, "reply_markup": Params{"inline_keyboard": keys}}
+	if preview > 0 {
+		args["link_preview_options"] = Params{"url": coverURL(preview, "M"), "prefer_large_media": true, "show_above_text": true}
+	}
 	if id > 0 {
 		args["message_id"] = id
+		// Prefer a real picture in the existing message. Older Bot API
+		// versions and failed image fetches can use a link preview instead.
+		if preview > 0 {
+			rich := Params{"html": `<img src="tg://photo?id=cover"/><p>` + strings.ReplaceAll(html.EscapeString(text), "\n", "<br>") + "</p>",
+				"media": []Params{{"id": "cover", "media": Params{"type": "photo", "media": coverURL(preview, "M")}}}}
+			e := t.call(ctx, "editMessageText", Params{"chat_id": uid, "message_id": id, "reply_markup": args["reply_markup"], "rich_message": rich}, nil)
+			if e == nil {
+				return id, nil
+			}
+			if !errors.Is(e, errPreview) && !errors.Is(e, errPanelMissing) {
+				return id, e
+			}
+		}
 		e := t.call(ctx, "editMessageText", args, nil)
 		if !errors.Is(e, errPanelMissing) {
 			return id, e

@@ -10,7 +10,7 @@ let saved, running = false, https_port = 443;
 const location={protocol:'https:',href:'https://192.168.1.1/cgi-bin/luci/admin/services/kindlebot'};
 function E(tag, opts = {}, content = []) {
 	const el = {
-		tag, opts, label: typeof content === 'string' ? content : '',
+		tag, opts, style:{}, label: typeof content === 'string' ? content : '',
 		children: Array.isArray(content) ? content : [],
 		classList: { toggle() {} }, querySelector() { return null; }, addEventListener(name,fn) { this['on'+name]=fn; },
 		appendChild(x) {
@@ -50,6 +50,7 @@ const rpc = {
 			}
 			if (a === 'devices') return {targets:{reader:{label:'PW12',serial:'one-device',account:'one'}}};
 			if (a === 'formats') {
+				if (p.kind === 'book') return {covers:['cover'],formats:[{text:'EPUB',callback_data:'cover'}],hint:'book'};
 				const spreads=[{text:'Половины + целиком',callback_data:'both'}];
 				const directions=[{text:'Справа налево',callback_data:'rtl'}];
 				if(!p.spread)return {spreads,hint:'spread'};
@@ -59,6 +60,28 @@ const rpc = {
 				if(!p.direction)return {spreads,directions,hint:'direction'};
 				assert.equal(p.direction,'rtl');
 				return {spreads,directions,covers:['pdf-both-rtl'],formats:[{text:'PDF',callback_data:'pdf-both-rtl'}],hint:'test'};
+			}
+			if (a === 'stage') {
+				assert.equal(p.name,'test.epub');
+				return {id:'preload',path:'/path/test.part',cover_path:'/path/test.cover.part'};
+			}
+			if (a === 'book-info') {
+				assert.equal(p.id,'preload');
+				return {query:{title:'Книга',author:'Автор'}};
+			}
+			if (a === 'cover-search') {
+				assert.deepEqual(p,{query:{title:'Книга',author:'Автор'}});
+				return {results:{work:'/works/OL1W',hits:[{id:100}]}};
+			}
+			if (a === 'cover-editions') {
+				assert.equal(p.work,'/works/OL1W');
+				return {results:{hits:[{id:100},{id:101}]}};
+			}
+			if (a === 'upload' && p.id === 'preload') {
+				assert.equal(p.cover_id,101);
+				assert.equal(p.cover_size,undefined);
+				assert.deepEqual(uploads,['/path/test.part']);
+				return {job:44};
 			}
 			if (a === 'prepare') {
 				assert.equal(p.choice.mode,'pdf-both-rtl');
@@ -99,7 +122,7 @@ async function click(label) {
 }
 (async()=>{
 	view.render(await view.load());
-	const inputs = nodes.filter(n=>n.tag==='input' && !n.opts.accept);
+	const inputs = nodes.filter(n=>n.tag==='input' && !n.opts.accept && !n.maxLength);
 	inputs[1].value='123:example'; inputs[2].value='7';
 	await click('Подключить Amazon');
 	nodes.filter(n=>n.opts.type==='password').at(-1).value='https://www.amazon.com/gp/sendtokindle?example';
@@ -145,8 +168,22 @@ async function click(label) {
 	assert.equal(cover.value,'');
 	assert.equal(nodes.find(n=>n.tag==='img').hidden,true);
 	assert.deepEqual(events.slice(-2),['prepare','upload']);
+	uploads.length=0;
+	file.files=[{name:'test.epub',size:1024}];
+	await file.onchange();
+	kind.value='book';
+	await kind.onchange();
+	await click('Заполнить из файла');
+	assert.deepEqual(events.slice(-2),['stage','book-info']);
+	await click('Найти обложки');
+	assert.deepEqual(events.slice(-2),['cover-search','cover-editions']);
+	assert.equal(nodes.some(n=>n.label==='Выбрать №3'),false);
+	await click('Выбрать №2');
+	assert.match(nodes.find(n=>n.tag==='img').src,/101-M.jpg/);
+	await click('Отправить');
+	assert.deepEqual(events.slice(-3),['cover-search','cover-editions','upload']);
 	await click('Проверить состояние');
-	const keys = nodes.filter(n=>n.tag==='input' && !n.opts.accept);
+	const keys = nodes.filter(n=>n.tag==='input' && !n.opts.accept && !n.maxLength);
 	keys[3].value='42'; keys[4].value='a'.repeat(32);
 	await click('Установить и подключить');
 	assert.deepEqual(events.slice(-2),['local-install','local-status']);

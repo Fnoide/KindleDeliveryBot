@@ -40,6 +40,9 @@ type Store struct {
 	panels sync.Map // per-chat locks shared by the poller and queue workers
 }
 type Prefs struct {
+	Gallery   *gallery          `json:"gallery,omitempty"`
+	ZName     string            `json:"z_name,omitempty"`
+	Z         *zSession         `json:"z_session,omitempty"`
 	WaitCover bool              `json:"wait_cover,omitempty"`
 	Favorites map[string]Choice `json:"favorites"`
 	Choice    Choice            `json:"choice"`

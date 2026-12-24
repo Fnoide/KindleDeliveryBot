@@ -130,18 +130,18 @@ func TestLuCIFile(t *testing.T) {
 		t.Fatal(reply["error"])
 	}
 	p := setupRequest{Choice: Choice{Target: k, Mode: "manga"}, Name: "comic.cbz", Size: 4}
-	task, err := uploadAction(file, "prepare", p)
+	task, err := uploadAction(t.Context(), file, "prepare", p)
 	must(t, err)
 	p.ID = task["id"].(string)
 	path := task["path"].(string)
 	must(t, os.WriteFile(path, []byte("bad"), 0600))
-	if _, err = uploadAction(file, "upload", p); err == nil {
+	if _, err = uploadAction(t.Context(), file, "upload", p); err == nil {
 		t.Fatal("short upload")
 	}
 	must(t, os.WriteFile(path, []byte("book"), 0600))
-	_, err = uploadAction(file, "upload", p)
+	_, err = uploadAction(t.Context(), file, "upload", p)
 	must(t, err)
-	if _, err = uploadAction(file, "upload", p); err == nil {
+	if _, err = uploadAction(t.Context(), file, "upload", p); err == nil {
 		t.Fatal("replayed upload")
 	}
 	s, err := openStore(c)
@@ -156,18 +156,18 @@ func TestLuCIFile(t *testing.T) {
 	p.Name = "a.epub"
 	img := testCover(t)
 	p.CoverSize = int64(len(img))
-	task, err = uploadAction(file, "prepare", p)
+	task, err = uploadAction(t.Context(), file, "prepare", p)
 	must(t, err)
 	p.ID = task["id"].(string)
 	path = task["path"].(string)
 	coverPath := task["cover_path"].(string)
 	must(t, os.WriteFile(path, []byte("book"), 0600))
 	must(t, os.WriteFile(coverPath, make([]byte, len(img)), 0600))
-	if _, err = uploadAction(file, "upload", p); err == nil {
+	if _, err = uploadAction(t.Context(), file, "upload", p); err == nil {
 		t.Fatal("invalid image accepted")
 	}
 	must(t, os.WriteFile(coverPath, img, 0600))
-	_, err = uploadAction(file, "upload", p)
+	_, err = uploadAction(t.Context(), file, "upload", p)
 	must(t, err)
 	j, err = s.claim()
 	must(t, err)
@@ -177,8 +177,47 @@ func TestLuCIFile(t *testing.T) {
 	if _, err = os.Stat(coverPath); !os.IsNotExist(err) {
 		t.Fatal("temporary cover left behind")
 	}
+	mockLibrary(t)
+	p.CoverSize = 0
+	p.Name = "a.fb2"
+	p.Choice.Mode = "epub"
+	p.Size = int64(len(catalogFB2))
+	task, err = uploadAction(t.Context(), file, "stage", p)
+	must(t, err)
+	p.ID = task["id"].(string)
+	path = task["path"].(string)
+	must(t, os.WriteFile(path, []byte(catalogFB2), 0600))
+	result, err := uploadAction(t.Context(), file, "book-info", p)
+	must(t, err)
+	p.Query = result["query"].(coverQuery)
+	call := func(action string) Params {
+		t.Helper()
+		payload, err := json.Marshal(p)
+		must(t, err)
+		got, err := rpcCall(t.Context(), file, "setup", rpcRequest{Settings: string(payload), Action: action})
+		must(t, err)
+		return got
+	}
+	p.Work = call("cover-search")["results"].(coverResults).Work
+	hits := call("cover-editions")["results"].(coverResults).Hits
+	if len(hits) != 2 {
+		t.Fatal(hits)
+	}
+	p.CoverID = hits[1].ID
+	p.CoverSize = 1
+	if _, err = uploadAction(t.Context(), file, "upload", p); err == nil {
+		t.Fatal("two covers accepted")
+	}
+	p.CoverSize = 0
+	call("upload")
+	j, err = s.claim()
+	must(t, err)
+	if len(j.Cover) == 0 || j.Output != "a.epub" {
+		t.Fatal("missing online cover")
+	}
+	p.Name = "a.epub"
 	p.Choice.Mode = "keep"
-	if _, err = uploadAction(file, "prepare", p); err == nil {
+	if _, err = uploadAction(t.Context(), file, "prepare", p); err == nil {
 		t.Fatal("cover on unchanged upload")
 	}
 	if _, err = amazonSetup(context.Background(), file, "forget", setupRequest{ID: "../config"}); err == nil {

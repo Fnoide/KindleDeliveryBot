@@ -54,6 +54,7 @@ func (c *chat) coverPrompt(warning string) (string, Rows, error) {
 	if !coverAllowed(name, mode) {
 		return "", nil, stale
 	}
+	c.p.Gallery = nil
 	c.p.WaitCover = true
 	c.p.Nonce = nonce()
 	hint := "Бот заменит обложку в EPUB или добавит её, если обложки нет."
@@ -63,7 +64,7 @@ func (c *chat) coverPrompt(warning string) (string, Rows, error) {
 	if warning == "" {
 		warning = coverHint
 	}
-	return "Своя обложка\n\n" + name + "\n" + hint + "\n\n" + warning, Rows{{{"← Назад", "coverback:" + c.p.Nonce}, {"Отменить книгу", "cancel:" + c.p.Nonce}}}, nil
+	return "Своя обложка\n\n" + name + "\n" + hint + "\n\n" + warning, Rows{{{"🔎 Найти в Open Library", "lookup:" + c.p.Nonce}}, {{"← Назад", "coverback:" + c.p.Nonce}, {"Отменить книгу", "cancel:" + c.p.Nonce}}}, nil
 }
 
 func (c *chat) receiveCover(m Message) (string, Rows, error) {
