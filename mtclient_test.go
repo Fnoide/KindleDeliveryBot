@@ -31,6 +31,9 @@ func TestMTPrivateSetup(t *testing.T) {
 	must(t, mtwire.Save(status, st))
 	r, e := mtSetup(file, "mt-status", setupRequest{})
 	must(t, e)
+	if r["own"] != false || r["expires_in"].(int64) <= 0 || r["expires_in"].(int64) > 60 {
+		t.Fatal("missing status for other tab")
+	}
 	raw, _ := json.Marshal(r)
 	for _, secret := range []string{pair.Key, pair.Hash, st.Ticket, st.QR} {
 		if strings.Contains(string(raw), secret) {
@@ -39,7 +42,7 @@ func TestMTPrivateSetup(t *testing.T) {
 	}
 	r, e = mtSetup(file, "mt-status", setupRequest{ID: st.Ticket})
 	must(t, e)
-	if r["qr"] != st.QR {
+	if r["own"] != true || r["qr"] != st.QR {
 		t.Fatal("QR missing")
 	}
 	if _, e = mtSetup(file, "mt-forget", setupRequest{}); e == nil {
@@ -49,7 +52,7 @@ func TestMTPrivateSetup(t *testing.T) {
 	must(t, mtwire.Save(status, st))
 	r, e = mtSetup(file, "mt-status", setupRequest{ID: st.Ticket})
 	must(t, e)
-	if r["qr"] != nil {
+	if r["qr"] != nil || r["own"] != nil || r["expires_in"] != nil || r["busy"] != false {
 		t.Fatal("expired QR")
 	}
 	_, e = mtSetup(file, "mt-forget", setupRequest{})

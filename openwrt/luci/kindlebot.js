@@ -105,18 +105,20 @@ return view.extend({
 		const cfg = JSON.parse(state.settings);
 		const writable = typeof L.hasViewPermission !== 'function' || !!L.hasViewPermission();
 		const root = E('div', { 'class': 'kdb' }, [
-			E('style', {}, '.kdb{max-width:62rem;margin:auto}.kdb [hidden]{display:none!important}.kdb .bar{display:flex;align-items:center;gap:.65rem;flex-wrap:wrap;margin:.8rem 0}.kdb .status{margin-right:auto}.kdb .cbi-section{padding:1.2rem;margin:.9rem 0;border:1px solid #8799ac55;border-radius:.65rem}.kdb .kdb-field{display:block;margin:.7rem 0}.kdb input:not([type=checkbox]),.kdb select{width:26rem;max-width:100%;box-sizing:border-box}.kdb .cbi-value-description{display:block;margin-top:.25rem}.kdb summary{cursor:pointer;font-weight:600}.kdb .device{display:flex;align-items:center;gap:.65rem;margin:.6rem 0;flex-wrap:wrap}.kdb .device label{overflow-wrap:anywhere;flex:1;min-width:8rem}.kdb .device input[type=text]{width:17rem}.kdb .hint{line-height:1.55;white-space:pre-line;overflow-wrap:anywhere}.kdb progress{width:100%}.kdb h3{margin:0 0 .6rem}.kdb .account{padding:.75rem 0;border-top:1px solid #8799ac55}.kdb fieldset{margin:0;padding:0;border:0;min-width:0}'),
+			E('style', {}, '.kdb{max-width:62rem;margin:auto}.kdb [hidden]{display:none!important}.kdb .bar{display:flex;align-items:center;gap:.65rem;flex-wrap:wrap;margin:.8rem 0}.kdb .status{margin-right:auto}.kdb .cbi-section{padding:1.2rem;margin:.9rem 0;border:1px solid #8799ac55;border-radius:.65rem}.kdb .kdb-field{display:block;margin:.7rem 0}.kdb input:not([type=checkbox]),.kdb select{width:26rem;max-width:100%;box-sizing:border-box}.kdb .cbi-value-description{display:block;margin-top:.25rem}.kdb .kdb-confirm{border:1px solid #8799ac88;padding:.8rem;border-radius:.5rem}.kdb .kdb-confirm .hint{margin-top:0}.kdb .kdb-problem{border-left:3px solid #d98420;padding-left:.6rem}.kdb #kindlebot-telegram button{min-height:44px;white-space:normal;height:auto;touch-action:manipulation}.kdb summary{cursor:pointer;font-weight:600}.kdb .device{display:flex;align-items:center;gap:.65rem;margin:.6rem 0;flex-wrap:wrap}.kdb .device label{overflow-wrap:anywhere;flex:1;min-width:8rem}.kdb .device input[type=text]{width:17rem}.kdb .hint{line-height:1.55;white-space:pre-line;overflow-wrap:anywhere}.kdb progress{width:100%}.kdb h3{margin:0 0 .6rem}.kdb .account{padding:.75rem 0;border-top:1px solid #8799ac55}.kdb fieldset{margin:0;padding:0;border:0;min-width:0}'),
 			E('h2', {}, 'KindleDeliveryBot')
 		]);
 		function bar() { return E('div', { 'class': 'bar' }, Array.from(arguments)); }
 		function note(msg) { return E('p', { 'class': 'hint', 'role': 'status' }, msg || ''); }
 		const secure = window.location.protocol === 'https:';
+		let httpsURL = '';
 		if (!secure) {
 			const port = Number(current.https_port) || 443;
 			const address = new URL(window.location.href);
 			address.protocol = 'https:';
 			address.port = port === 443 ? '' : String(port);
 			address.search = address.hash = address.username = address.password = '';
+			httpsURL = address.href;
 			const hint = section('Защищённое подключение');
 			hint.append(note('Откройте эту страницу по HTTPS перед вводом токена Telegram и привязкой Amazon. Может потребоваться повторный вход в LuCI.'),
 				E('a', { 'class':'btn cbi-button cbi-button-positive', 'href':address.href, 'referrerpolicy':'no-referrer' }, 'Открыть LuCI по HTTPS'));
@@ -594,75 +596,212 @@ return view.extend({
 		familySearch.addEventListener('change',showFamily);
 		showFamily();
 
-		const mt = E('details', {}, [E('summary', {}, 'Общая сессия Telegram · MTProto')]);
-		const mtBox = E('fieldset'), mtStatus = note(), challenge = E('div');
-		mtBox.disabled = !secure;
-		mtBox.appendChild(note('Сначала сохраните семейный режим с поиском и запустите службу. Подключайте только аккаунт владельца. Сессия на роутере имеет доступ к данным аккаунта. Участники смогут искать и заказывать книги от вашего имени. Убедитесь, что у вас есть разрешение на совместное использование.'));
-		const personal = text(mtBox,'Персональный бот Z-Library','','Укажите @имя. Не вводите токен бота.');
-		const mtID = text(mtBox,'api_id приложения','','Можно оставить оба поля пустыми, если локальный Bot API уже настроен через LuCI.');
-		const mtHash = text(mtBox,'api_hash приложения','','','password');
-		mtBox.appendChild(E('a',{href:'https://my.telegram.org/apps',target:'_blank',referrerpolicy:'no-referrer',rel:'noopener noreferrer'},'Моё приложение Telegram ↗'));
-		let ticket = '', lastQR = '', asking = false, mtTimer;
-		async function mtPoll() {
-			window.clearTimeout(mtTimer);
-			if (!secure) return;
-			const s = await call('mt-status',{id:ticket});
-			mtStatus.textContent = (s.linked ? 'Подключено · @' + s.bot : 'Нет активной сессии') + '\n' + (s.message || '');
-			mtLogin.disabled = s.busy || s.linked;
-			mtForget.disabled = mtCheck.disabled = mtLogout.disabled = s.busy || !s.linked;
-			mtID.placeholder = mtHash.placeholder = s.saved ? 'Можно использовать сохранённые данные' : '';
-			if (s.qr && lastQR !== s.qr) {
-				lastQR = s.qr;
-				challenge.replaceChildren(note('Telegram → Настройки → Устройства → Подключить устройство. Не пересылайте этот QR-код.'),
-					E('img',{src:'data:image/png;base64,'+s.qr,alt:'QR для подключения NanoPi',style:'width:18rem;max-width:100%;image-rendering:pixelated'}));
-			}
-			if (s.password && !asking) {
-				asking = true;
-				challenge.replaceChildren();
-				const pass = text(challenge,'Облачный пароль Telegram','','','password');
-				challenge.appendChild(button('Подтвердить вход',async function() {
-					const secret = pass.value;
-					pass.value = '';
-					await call('mt-password',{id:ticket,password:secret});
-					challenge.replaceChildren();
-				}));
-			}
-			if (s.busy) {
-				mtTimer = window.setTimeout(function() {
-					if (root.isConnected) mtPoll().catch(function(e){mtStatus.textContent=e.message;});
-				},2000);
-			} else {
-				challenge.replaceChildren();
-				asking = false; ticket = lastQR = '';
-			}
-		}
-		async function mtAction(action) {
-			if (!secure) throw new Error('Откройте LuCI по HTTPS.');
-			const params = {};
-			if (action==='mt-login') {
-				if (!window.confirm('Разрешить участникам выбранной группы отправлять запросы на поиск и скачивание через вашу сессию?')) return;
-				params.bot_name = personal.value.trim();
-				params.login = {api_id:mtID.value.trim(),api_hash:mtHash.value.trim()};
-				mtHash.value = '';
-			} else if (action==='mt-logout' && !window.confirm('Завершить сессию Telegram на NanoPi для всей группы?')) return;
-			const started = await call(action,params);
-			ticket = started.ticket;
-			await mtPoll();
-		}
-		const mtLogin = button('Войти по QR-коду',function(){return mtAction('mt-login');});
-		const mtCheck = button('Проверить сессию',function(){return mtAction('mt-check');});
-		const mtLogout = button('Завершить сессию',function(){return mtAction('mt-logout');});
-		const mtForget = button('Удалить локальную сессию',async function(){
-			if (!secure || !window.confirm('Сначала завершите сессию NanoPi в Telegram → Настройки → Устройства. Удалить данные входа с роутера без обращения к Telegram?')) return;
-			await call('mt-forget');
-			await mtPoll();
-		});
-		mtBox.append(bar(mtLogin,mtCheck,mtLogout,mtForget,button('Обновить состояние',mtPoll)),mtStatus,challenge);
-		mt.appendChild(mtBox);
-		mt.addEventListener('toggle',function(){
-			if (mt.open) mtPoll().catch(function(e){mtStatus.textContent=e.message;});
-		});
+		const mt = E('details', {id:'kindlebot-telegram'}, [E('summary', {}, 'Общая сессия Telegram · MTProto')]);
 		family.appendChild(mt);
+		if (!writable) {
+			mt.appendChild(note('Для подключения Telegram войдите в LuCI с правами администратора.'));
+		} else if (!secure) {
+			mt.append(note('Для входа по QR-коду откройте LuCI по HTTPS. Возможно, потребуется повторно войти в LuCI.'),
+				bar(E('a',{class:'btn cbi-button cbi-button-positive',href:httpsURL+'#kindlebot-telegram',referrerpolicy:'no-referrer'},'Перейти к входу по HTTPS')));
+		} else {
+			const mtForm = E('fieldset'), mtStatus = note('Откройте настройки сеанса для проверки подключения.');
+			const prompt = E('div', {class:'kdb-confirm'}), challenge = E('div');
+			mtForm.appendChild(note('Сначала сохраните семейный режим с поиском и запустите службу. Подключайте только аккаунт владельца.'));
+			const personal = text(mtForm,'Персональный бот Z-Library','','Укажите @имя. Не вводите токен бота.');
+			const mtID = text(mtForm,'api_id приложения','','Можно оставить оба поля пустыми, если локальный Bot API уже настроен через LuCI.');
+			const mtHash = text(mtForm,'api_hash приложения','','','password');
+			mtForm.appendChild(E('a',{href:'https://my.telegram.org/apps',target:'_blank',referrerpolicy:'no-referrer',rel:'noopener noreferrer'},'Моё приложение Telegram ↗'));
+
+			// A tab may be reloaded while waiting for the QR code. Retain only
+			// its short-lived polling ticket. Never store the picture or password.
+			const ticketKey = 'kindlebot.mt.pending';
+			let ticket = '', lastQR = '', asking = false, mtTimer, revision = 0, failures = 0;
+			let busy = false, linked = false, sending = false, confirming = '';
+			try {
+				const pending = JSON.parse(window.sessionStorage.getItem(ticketKey));
+				if (pending && pending.until > Date.now()) ticket = pending.id;
+				else window.sessionStorage.removeItem(ticketKey);
+			} catch(e) { /* storage can be disabled */ }
+			function remember(id) {
+				ticket = id;
+				try {
+					if (id) window.sessionStorage.setItem(ticketKey,JSON.stringify({id:id,until:Date.now()+240000}));
+					else window.sessionStorage.removeItem(ticketKey);
+				} catch(e) { /* keep polling in memory */ }
+			}
+			function reveal(el) {
+				if (el.scrollIntoView) el.scrollIntoView({block:'nearest'});
+			}
+			function resetChallenge() {
+				lastQR = '';
+				asking = false;
+				challenge.replaceChildren();
+			}
+			function showStatus(message, failed) {
+				mtStatus.textContent = message;
+				mtStatus.classList.toggle('kdb-problem',!!failed);
+			}
+			// These controls share one state, including the time between RPC
+			// calls. A generic button's finally() must not re-enable a busy login.
+			function mtButton(label, fn, primary) {
+				return E('button',{type:'button',class:'btn cbi-button'+(primary?' cbi-button-positive':''),
+					click:function(ev) { ev.preventDefault(); if (!sending) fn(); }
+				},label);
+			}
+			function controls() {
+				mtForm.disabled = sending || busy || !!confirming;
+				mtForm.hidden = linked || busy;
+				actions.hidden = !!confirming;
+				mtLogin.hidden = busy || linked;
+				mtCheck.hidden = mtLogout.hidden = mtForget.hidden = busy || !linked;
+				for (const b of [mtLogin,mtCheck,mtLogout,mtForget,refreshMT]) b.disabled = sending;
+				prompt.hidden = !confirming;
+			}
+			function closePrompt() {
+				confirming = '';
+				prompt.replaceChildren();
+				controls();
+			}
+			function ask(action, label, explanation) {
+				if (busy || confirming) return;
+				confirming = action;
+				prompt.replaceChildren(note(explanation),bar(
+					mtButton(label,function(){ if (confirming === action) submitMT(action); },true),
+					mtButton('Отмена',closePrompt)));
+				controls();
+				reveal(prompt);
+			}
+			function requestLogin() {
+				if (linked) return;
+				const owner = users.value.trim().split(/[,;\s]+/)[0];
+				if (!fc.search || access.value!=='group' || !familySearch.checked || String(fc.group)!==group.value.trim() ||
+					String(cfg.allowed_users[0])!==owner) {
+					showStatus('Выберите группу и включите поиск через общий аккаунт. Нажмите «Сохранить и запустить», затем вернитесь к входу по QR-коду.',true);
+					reveal(mtStatus);
+					return;
+				}
+				ask('mt-login','Создать QR-код','Подключить Telegram владельца к NanoPi? Сессия на роутере имеет доступ к данным аккаунта. Участники выбранной группы смогут искать и заказывать книги от вашего имени. Убедитесь, что у вас есть разрешение на совместное использование.');
+			}
+			const mtLogin = mtButton('Войти по QR-коду',requestLogin,true);
+			const mtCheck = mtButton('Проверить сессию',function(){submitMT('mt-check');});
+			const mtLogout = mtButton('Завершить сессию',function(){
+				ask('mt-logout','Завершить для всей группы','Завершить сессию Telegram на NanoPi для всей группы?');
+			});
+			const mtForget = mtButton('Удалить локальную сессию',function(){
+				ask('mt-forget','Удалить с роутера','Сначала завершите сессию NanoPi в Telegram → Настройки → Устройства. Удалить данные входа с роутера без обращения к Telegram?');
+			});
+			const refreshMT = mtButton('Обновить состояние',mtPoll);
+			const actions = bar(mtLogin,mtCheck,mtLogout,mtForget,refreshMT);
+			mt.append(mtForm,actions,prompt,mtStatus,challenge);
+			controls();
+
+			function updateChallenge(s) {
+				if (s.password) {
+					if (asking) return;
+					resetChallenge();
+					asking = true;
+					const pass = text(challenge,'Облачный пароль Telegram','','','password');
+					challenge.appendChild(mtButton('Подтвердить вход',function(){
+						if (!pass.value) { showStatus('Введите облачный пароль Telegram.',true); return; }
+						const secret = pass.value;
+						pass.value = '';
+						submitMT('mt-password',{id:ticket,password:secret});
+					},true));
+					reveal(challenge);
+				} else if (s.qr) {
+					if (lastQR === s.qr) return;
+					const first = !lastQR;
+					resetChallenge();
+					lastQR = s.qr;
+					const instruction = note('На телефоне откройте Telegram → Настройки → Устройства → Подключить устройство. Отсканируйте код с этого экрана. Не пересылайте его.');
+					const img = E('img',{src:'data:image/png;base64,'+s.qr,alt:'QR для подключения NanoPi',
+						style:'width:18rem;max-width:100%;image-rendering:pixelated;background:white'});
+					img.addEventListener('error',function(){
+						instruction.textContent = 'Браузер не смог показать QR-код. Обновите состояние или откройте LuCI по HTTPS в другом браузере.';
+					});
+					if (first) img.addEventListener('load',function(){reveal(challenge);});
+					challenge.replaceChildren(instruction,img);
+				} else resetChallenge();
+			}
+			function later() {
+				mtTimer = window.setTimeout(function() {
+					if (root.isConnected !== false && mt.open) mtPoll();
+				},2000);
+			}
+			async function mtPoll() {
+				window.clearTimeout(mtTimer);
+				if (sending) return;
+				const seq = ++revision;
+				try {
+					const s = await call('mt-status',{id:ticket});
+					if (seq !== revision) return;
+					failures = 0;
+					linked = !!s.linked;
+					busy = !!s.busy;
+					if (busy || linked) closePrompt();
+					controls();
+					mtID.placeholder = mtHash.placeholder = s.saved ? 'Можно использовать сохранённые данные' : '';
+					if (!busy) {
+						const expired = ticket && !s.message && !linked;
+						remember('');
+						resetChallenge();
+						showStatus(expired ? 'Время входа истекло. Создайте новый QR-код.' :
+							(linked ? 'Подключено · @' + s.bot : 'Нет активной сессии') + (s.message ? '\n'+s.message : ''), expired);
+						return;
+					}
+					if (s.own === false || !ticket) {
+						remember('');
+						resetChallenge();
+						showStatus('Уже выполняется другая операция. Вернитесь во вкладку, где начали вход, или дождитесь завершения.'+
+							(s.expires_in ? ' Ожидание до '+s.expires_in+' с.' : ''));
+					} else {
+						showStatus(s.message || 'Ожидаем ответ Telegram…');
+						updateChallenge(s);
+					}
+					later();
+				} catch(e) {
+					if (seq !== revision) return;
+					const retry = !!ticket && ++failures <= 3;
+					showStatus((e.message || 'Нет ответа от LuCI.')+(retry ? ' Повторяю проверку…' : ' Нажмите «Обновить состояние».'),true);
+					if (retry) later();
+					else resetChallenge();
+				}
+			}
+			async function submitMT(action,params) {
+				if (sending) return;
+				window.clearTimeout(mtTimer);
+				++revision;
+				sending = true;
+				closePrompt();
+				try {
+					if (action==='mt-login') {
+						params = {bot_name:personal.value.trim(),login:{api_id:mtID.value.trim(),api_hash:mtHash.value.trim()}};
+						if (!params.bot_name) throw new Error('Укажите @имя персонального бота Z-Library.');
+						mtHash.value = '';
+					}
+					showStatus(action==='mt-login'?'Запрашиваем QR-код у Telegram…':'Выполняем запрос…');
+					reveal(mtStatus);
+					const started = await call(action,params);
+					if (started.ticket) {
+						remember(started.ticket);
+						busy = true;
+					}
+					if (action==='mt-password') resetChallenge();
+				} catch(e) {
+					showStatus(e.message || 'Не удалось выполнить запрос. Проверьте соединение с LuCI.',true);
+					reveal(mtStatus);
+					return;
+				} finally {
+					sending = false;
+					controls();
+				}
+				await mtPoll();
+			}
+			mt.addEventListener('toggle',function(){
+				if (mt.open) mtPoll();
+				else { window.clearTimeout(mtTimer); ++revision; closePrompt(); resetChallenge(); }
+			});
+		}
 		function familySettings(targets) {
 			if (access.value !== 'group') return {group:0};
 			if (!device.value && Object.keys(targets).length===1) device.value=Object.keys(targets)[0];
@@ -720,7 +859,12 @@ return view.extend({
 		}
 		function refresh() { return getStatus().then(display); }
 		display(current);
-		tab(!current.running || !Object.keys(saved).length);
+		const openMT = secure && window.location.hash === '#kindlebot-telegram';
+		tab(openMT || !current.running || !Object.keys(saved).length);
+		if (openMT) {
+			mt.open = true;
+			window.setTimeout(function(){ if (mt.scrollIntoView) mt.scrollIntoView({block:'start'}); },0);
+		}
 		return root;
 	},
 	handleSaveApply: null,

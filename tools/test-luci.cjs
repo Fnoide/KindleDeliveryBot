@@ -6,10 +6,23 @@ const assert = require('node:assert/strict');
 const source = fs.readFileSync('openwrt/luci/kindlebot.js', 'utf8');
 const config = JSON.parse(fs.readFileSync('config.example.json'));
 const nodes = [], errors = [], events = [];
-let saved, running = false, https_port = 443;
+let saved, running = false, https_port = 443, dialogs = true, writable = true, mtPhase = 'invalid';
+const sessionStorage = Object.assign(new Map(),{
+	getItem(key){return this.get(key)||null;},setItem(key,x){this.set(key,x);},removeItem(key){this.delete(key);}
+});
+const timers = new Set();
+const tick = () => new Promise(r=>setImmediate(r));
+async function poll() {
+	assert.equal(timers.size,1);
+	const timer=timers.values().next().value;
+	timers.delete(timer);
+	timer();
+	await tick();
+}
 const location={protocol:'https:',href:'https://192.168.1.1/cgi-bin/luci/admin/services/kindlebot'};
 function E(tag, opts = {}, content = []) {
 	const el = {
+		get value() { return this._value || ''; }, set value(v) { this._value = String(v); },
 		tag, opts, style:{}, label: typeof content === 'string' ? content : '',
 		children: Array.isArray(content) ? content : [],
 		classList: { toggle() {} }, querySelector() { return null; }, addEventListener(name,fn) { this['on'+name]=fn; },
@@ -43,11 +56,21 @@ const rpc = {
 			if(a==='mt-login'){
 				assert.equal(p.bot_name,'@MyExampleBot');
 				assert.equal(p.login.api_id,'42');
+				if (mtPhase==='invalid') return {error:'Проверьте api_id и api_hash приложения Telegram.'};
 				return {ticket:'qr-test'};
 			}
 			if(a==='mt-status'){
+				if (mtPhase==='invalid'||mtPhase==='idle') return {busy:false,linked:false};
+				if (mtPhase==='other') return {busy:true,own:false,expires_in:34};
 				assert.equal(p.id,'qr-test');
-				return {busy:true,qr:'placeholder'};
+				if (mtPhase==='rpc-error') throw new Error('RPC unavailable');
+				if (mtPhase==='done') return {busy:false,linked:true,bot:'MyExampleBot'};
+				return {busy:true,own:true,qr:mtPhase==='qr'?'placeholder':'',password:mtPhase==='password'};
+			}
+			if(a==='mt-password'){
+				assert.deepEqual(p,{id:'qr-test',password:'dummy'});
+				mtPhase='done';
+				return {success:true};
 			}
 			if (a === 'local-status') return { busy:false, managed:false };
 			if (a === 'local-install') {
@@ -122,16 +145,17 @@ const request = {
 	}
 };
 const view = Function('rpc','request','view','E','L','ui','document','window','FormData',source)(
-	rpc, request, {extend:v=>v}, E, {env:{cgi_base:'/cgi-bin',sessionid:'test'}},
+	rpc, request, {extend:v=>v}, E, {env:{cgi_base:'/cgi-bin',sessionid:'test'},hasViewPermission:()=>writable},
 	{addNotification(_,msg,type) { if (type === 'error') errors.push(msg.children[0]); }},
-	{createTextNode:v=>v}, {location,setTimeout(){},clearTimeout(){},confirm(){return true;}}, class extends Map {append(k,v) {this.set(k,v);}}
+	{createTextNode:v=>v}, {location,sessionStorage,setTimeout(fn,ms){if(ms===2000) timers.add(fn);return fn;},
+	clearTimeout(id){timers.delete(id);},confirm(){assert(dialogs,'Unexpected native dialog');return true;}}, class extends Map {append(k,v) {this.set(k,v);}}
 );
 async function click(label) {
-	const btn = nodes.find(n=>n.label === label);
+	const btn = nodes.filter(n=>n.label === label).at(-1);
 	btn.opts.click({currentTarget:btn,preventDefault(){}});
 	await new Promise(r=>setImmediate(r));
 	assert.deepEqual(errors,[]);
-	assert.equal(btn.disabled,false);
+	assert(!btn.disabled);
 }
 (async()=>{
 	view.render(await view.load());
@@ -212,13 +236,85 @@ async function click(label) {
 	await click('Сохранить и запустить');
 	assert.deepEqual(saved.family,{group:-1009876543210, target:'reader', search:true, history:true, queries:true, inbox:false, daily:2});
 	assert.equal(saved.workers,1);
+	// Starting a login before the family options have been saved and loaded
+	// must explain the prerequisite without a dialog or a network request.
+	const notices = () => nodes.filter(n=>n.opts.role==='status').map(n=>n.textContent).join('\n');
+	dialogs = false;
+	await click('Войти по QR-коду');
+	assert.match(notices(),/Сохранить и запустить/);
+	assert(!events.includes('mt-login'));
+	Object.assign(config,saved);
+	async function openMT() {
+		timers.clear();
+		nodes.length=0;
+		view.render(await view.load());
+		const mt = nodes.find(n=>n.opts.id==='kindlebot-telegram');
+		mt.open=true;
+		if (mt.ontoggle) mt.ontoggle();
+		await tick();
+		return mt;
+	}
+	await openMT();
+	await click('Войти по QR-коду');
+	assert(!events.includes('mt-login'));
+	await click('Отмена');
+	assert(!events.includes('mt-login'));
+	await click('Войти по QR-коду');
+	await click('Создать QR-код');
+	assert.match(notices(),/Укажите @имя/);
+	assert(!events.includes('mt-login'));
 	control('Персональный бот Z-Library').value='@MyExampleBot';
 	control('api_id приложения').value='42';
-	control('api_hash приложения').value='a'.repeat(32);
+	const hash = control('api_hash приложения');
+	hash.value='a'.repeat(32);
 	await click('Войти по QR-коду');
-	assert.equal(control('api_hash приложения').value,'');
-	assert(nodes.some(n=>n.tag==='img' && n.opts.src==='data:image/png;base64,placeholder'));
+	await click('Создать QR-код');
+	assert.match(notices(),/Проверьте api_id/);
+	assert.equal(hash.value,'');
+	hash.value='a'.repeat(32);
+	mtPhase='waiting';
+	await click('Войти по QR-коду');
+	await click('Создать QR-код');
+	assert.equal(hash.value,'');
 	assert.deepEqual(events.slice(-2),['mt-login','mt-status']);
+	assert.match(notices(),/Ожидаем ответ Telegram/);
+	assert.equal(nodes.find(n=>n.label==='Войти по QR-коду').hidden,true);
+	assert(!nodes.some(n=>n.opts.alt==='QR для подключения NanoPi'));
+	assert.equal([...sessionStorage.values()].some(x=>x.includes('qr-test')),true);
+	mtPhase='rpc-error';
+	await poll();
+	assert.match(notices(),/Повторяю проверку/);
+	mtPhase='qr';
+	await poll();
+	const qr = () => nodes.filter(n=>n.opts.alt==='QR для подключения NanoPi').at(-1);
+	assert.equal(qr().opts.src,'data:image/png;base64,placeholder');
+	assert(![...sessionStorage.values()].some(x=>x.includes('placeholder')));
+	const count=events.filter(e=>e==='mt-login').length;
+	await openMT();
+	assert.equal(qr().opts.src,'data:image/png;base64,placeholder');
+	assert.equal(events.filter(e=>e==='mt-login').length,count);
+	mtPhase='password';
+	await poll();
+	const pass=control('Облачный пароль Telegram');
+	pass.value='dummy';
+	await click('Подтвердить вход');
+	assert.equal(pass.value,'');
+	assert.match(notices(),/Подключено · @MyExampleBot/);
+	assert.equal(sessionStorage.size,0);
+	assert.equal(nodes.find(n=>n.label==='Войти по QR-коду').hidden,true);
+	mtPhase='other';
+	await openMT();
+	assert.match(notices(),/Ожидание до 34 с/);
+	assert.equal(qr(),undefined);
+	mtPhase='idle';
+	await poll();
+	assert.equal(nodes.find(n=>n.label==='Войти по QR-коду').hidden,false);
+	const startEvents=events.length;
+	writable=false;
+	await openMT();
+	assert(!nodes.some(n=>n.label==='Войти по QR-коду'));
+	assert(!events.slice(startEvents).some(action=>action.startsWith('mt-')));
+	writable=true;
 	location.protocol='http:';
 	location.href='http://192.168.1.1:8080/cgi-bin/luci/admin/services/kindlebot?secret=x#token';
 	for (const port of [443,8443]) {
@@ -228,6 +324,8 @@ async function click(label) {
 		assert.equal(nodes.find(n=>n.label==='Открыть LuCI по HTTPS').opts.href,
 			'https://192.168.1.1'+(port===443?'':':8443')+'/cgi-bin/luci/admin/services/kindlebot');
 		assert.equal(nodes.find(n=>n.label==='Подключить Amazon').disabled,true);
+		assert(!nodes.some(n=>n.label==='Войти по QR-коду'));
+		assert(nodes.find(n=>n.label==='Перейти к входу по HTTPS').opts.href.endsWith('/kindlebot#kindlebot-telegram'));
 		assert.equal(nodes.find(n=>n.opts.type==='password').disabled,true);
 	}
 	console.log('LuCI setup and upload passed');

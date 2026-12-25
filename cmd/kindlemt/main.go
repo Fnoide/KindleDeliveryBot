@@ -88,8 +88,8 @@ func (t *task) password(ctx context.Context) (string, error) {
 	_ = t.report("Telegram проверяет вход…", "", false, true)
 	return data.Password, nil
 }
-func (t *task) login(ctx context.Context, c *telegram.Client, loggedIn qrlogin.LoggedIn) error {
-	q := qrlogin.NewQR(c.API(), t.AppID, t.Hash, qrlogin.Options{Migrate: c.MigrateTo, Password: t.password})
+func (t *task) login(ctx context.Context, api *tg.Client, migrate func(context.Context, int) error, loggedIn qrlogin.LoggedIn) error {
+	q := qrlogin.NewQR(api, t.AppID, t.Hash, qrlogin.Options{Migrate: migrate, Password: t.password})
 	_, e := q.Auth(ctx, loggedIn, func(ctx context.Context, tok qrlogin.Token) error {
 		im, err := tok.Image(qr.M)
 		if err != nil {
@@ -125,7 +125,7 @@ func (t *task) execute(ctx context.Context) error {
 			}
 		}()
 	}
-	opt := telegram.Options{SessionStorage: &session.FileStorage{Path: key}, Device: telegram.DeviceConfig{DeviceModel: "NanoPi R3S", SystemVersion: "OpenWrt", AppVersion: "KindleDeliveryBot 3.6.0"}}
+	opt := telegram.Options{SessionStorage: &session.FileStorage{Path: key}, Device: telegram.DeviceConfig{DeviceModel: "NanoPi R3S", SystemVersion: "OpenWrt", AppVersion: "KindleDeliveryBot 3.6.1"}}
 	var loggedIn qrlogin.LoggedIn
 	if login {
 		dispatcher := tg.NewUpdateDispatcher()
@@ -135,7 +135,7 @@ func (t *task) execute(ctx context.Context) error {
 	c := telegram.NewClient(t.pair.AppID, t.pair.Hash, opt)
 	return c.Run(ctx, func(ctx context.Context) error {
 		if login {
-			if err := t.login(ctx, c, loggedIn); err != nil {
+			if err := t.login(ctx, c.API(), c.MigrateTo, loggedIn); err != nil {
 				return err
 			}
 			defer func() {

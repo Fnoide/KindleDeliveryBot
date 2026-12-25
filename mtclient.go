@@ -99,7 +99,8 @@ func mtSetup(file, action string, p setupRequest) (Params, error) {
 	}
 	pair := mtwire.Read[mtwire.Pair](dir, "pair.json")
 	status := mtwire.Read[mtwire.Status](dir, "status.json")
-	if status.Expires < time.Now().Unix() {
+	remaining := status.Expires - time.Now().Unix()
+	if remaining <= 0 {
 		status = mtwire.Status{}
 	}
 	active := pair.Key != ""
@@ -109,6 +110,10 @@ func mtSetup(file, action string, p setupRequest) (Params, error) {
 		reply := Params{"busy": status.Busy, "linked": active, "saved": savedLogin().valid(), "bot": pair.Bot, "message": status.Message}
 		if active && (pair.Owner != c.Users[0] || pair.Binding != c.mtBinding()) {
 			reply["message"] = "Владелец, бот или группа изменились. Отключите прежнюю сессию."
+		}
+		if status.Busy {
+			reply["own"] = same
+			reply["expires_in"] = min(remaining, 240)
 		}
 		if same && status.Busy {
 			reply["qr"] = status.QR
