@@ -15,6 +15,41 @@ import (
 	"github.com/Fnoide/KindleDeliveryBot/internal/mtwire"
 )
 
+func TestMTAppLogin(t *testing.T) {
+	manual := apiLogin{ID: "123", Hash: strings.Repeat("a", 32)}
+	stored := apiLogin{ID: "456", Hash: strings.Repeat("b", 32)}
+	for _, tc := range []struct {
+		name               string
+		input, saved, want apiLogin
+		message            string
+	}{
+		{"missing", apiLogin{}, apiLogin{}, apiLogin{}, "my.telegram.org/apps"},
+		{"broken saved", apiLogin{}, apiLogin{ID: "456"}, apiLogin{}, "my.telegram.org/apps"},
+		{"use saved", apiLogin{}, stored, stored, ""},
+		{"manual override", manual, stored, manual, ""},
+		{"only ID", apiLogin{ID: manual.ID}, stored, apiLogin{}, "оба поля"},
+		{"only hash", apiLogin{Hash: manual.Hash}, stored, apiLogin{}, "оба поля"},
+		{"large ID", apiLogin{ID: "2147483648", Hash: manual.Hash}, stored, apiLogin{}, "оба поля"},
+		{"bad hash", apiLogin{ID: manual.ID, Hash: strings.Repeat("x", 32)}, stored, apiLogin{}, "оба поля"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := mtAppLogin(tc.input, func() apiLogin {
+				if tc.input != (apiLogin{}) {
+					t.Fatal("reading saved credentials for manual input")
+				}
+				return tc.saved
+			})
+			if got != tc.want || (err == nil) != (tc.message == "") {
+				t.Fatal("unexpected credential source or validation result")
+			}
+			if err != nil && (!strings.Contains(err.Error(), tc.message) ||
+				strings.Contains(err.Error(), manual.Hash) || strings.Contains(err.Error(), stored.Hash)) {
+				t.Fatal("missing instructions or exposed credentials")
+			}
+		})
+	}
+}
+
 func TestMTPrivateSetup(t *testing.T) {
 	dir := t.TempDir()
 	file := filepath.Join(dir, "config.json")

@@ -84,6 +84,20 @@ func runRemote(parent context.Context, req mtwire.Request, receive receiveRemote
 	}
 	return result, nil
 }
+
+// Use the local Bot API credentials only when both input fields are empty.
+func mtAppLogin(login apiLogin, saved func() apiLogin) (apiLogin, error) {
+	if login == (apiLogin{}) {
+		login = saved()
+		if !login.valid() {
+			return apiLogin{}, errors.New("На NanoPi нет действительной пары ключей. Для QR-кода нужны api_id и api_hash с my.telegram.org/apps")
+		}
+	} else if !login.valid() {
+		return apiLogin{}, errors.New("Проверьте оба поля приложения Telegram. Нужны числовой api_id и api_hash из 32 шестнадцатеричных символов")
+	}
+	return login, nil
+}
+
 func mtSetup(file, action string, p setupRequest) (Params, error) {
 	data, e := os.ReadFile(file)
 	if e != nil {
@@ -166,6 +180,9 @@ func mtSetup(file, action string, p setupRequest) (Params, error) {
 	request := mtwire.Request{Action: strings.TrimPrefix(action, "mt-"), Dir: dir, Ticket: rand.Text(), Owner: c.Users[0], Binding: c.mtBinding()}
 	switch action {
 	case "mt-login":
+		if c.Users[0] <= 0 {
+			return nil, errors.New("Укажите Telegram ID владельца первым и сохраните настройки")
+		}
 		if active || !c.family() || !c.Family.Search {
 			return nil, errors.New("Сохраните семейный режим с поиском и отключите старую сессию")
 		}
@@ -173,14 +190,12 @@ func mtSetup(file, action string, p setupRequest) (Params, error) {
 		if request.Bot == "" {
 			return nil, errors.New("Укажите @имя персонального бота Z-Library")
 		}
-		if p.Login == (apiLogin{}) {
-			p.Login = savedLogin()
+		login, err := mtAppLogin(p.Login, savedLogin)
+		if err != nil {
+			return nil, err
 		}
-		if !p.Login.valid() {
-			return nil, errors.New("Нужны api_id и api_hash приложения Telegram")
-		}
-		request.AppID, _ = strconv.Atoi(p.Login.ID)
-		request.Hash = p.Login.Hash
+		request.AppID, _ = strconv.Atoi(login.ID)
+		request.Hash = login.Hash
 	case "mt-check", "mt-logout":
 		if !active {
 			return nil, errors.New("Нет подключённой сессии")

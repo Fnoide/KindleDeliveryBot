@@ -617,11 +617,13 @@ return view.extend({
 			mt.append(note('Для входа по QR-коду откройте LuCI по HTTPS. Возможно, потребуется повторно войти в LuCI.'),
 				bar(E('a',{class:'btn cbi-button cbi-button-positive',href:httpsURL+'#kindlebot-telegram',referrerpolicy:'no-referrer'},'Перейти к входу по HTTPS')));
 		} else {
-			const mtForm = E('fieldset'), mtStatus = note('Откройте настройки сеанса для проверки подключения.');
+			const mtForm = E('fieldset'), mtStatus = note('Проверяем состояние сессии…');
 			const prompt = E('div', {class:'kdb-confirm'}), challenge = E('div');
-			mtForm.appendChild(note('Сначала сохраните семейный режим с поиском и запустите службу. Подключайте только аккаунт владельца.'));
+			const requirements = note();
+			mtForm.appendChild(E('strong',{},'Вход по QR-коду · v3.6.3'));
 			const personal = text(mtForm,'Персональный бот Z-Library','','Укажите @имя. Не вводите токен бота.');
-			const mtID = text(mtForm,'api_id приложения','','Можно оставить оба поля пустыми, если локальный Bot API уже настроен через LuCI.');
+			const mtID = text(mtForm,'api_id приложения','');
+			mtID.inputMode = 'numeric';
 			const mtHash = text(mtForm,'api_hash приложения','','','password');
 			mtForm.appendChild(E('a',{href:'https://my.telegram.org/apps',target:'_blank',referrerpolicy:'no-referrer',rel:'noopener noreferrer'},'Моё приложение Telegram ↗'));
 
@@ -629,7 +631,7 @@ return view.extend({
 			// its short-lived polling ticket. Never store the picture or password.
 			const ticketKey = 'kindlebot.mt.pending';
 			let ticket = '', lastQR = '', asking = false, mtTimer, revision = 0, failures = 0;
-			let busy = false, linked = false, sending = false, confirming = '';
+			let busy = false, linked = false, sending = false, confirming = '', savedKeys = null;
 			try {
 				const pending = JSON.parse(window.sessionStorage.getItem(ticketKey));
 				if (pending && pending.until > Date.now()) ticket = pending.id;
@@ -684,18 +686,48 @@ return view.extend({
 				controls();
 				reveal(prompt);
 			}
-			function requestLogin() {
-				if (linked) return;
+			// Keep prerequisites separate from the asynchronous session status.
+			// A late mt-status response must not erase the reason a login was blocked.
+			function checkLogin(attempt) {
+				const issues = [];
 				const owner = users.value.trim().split(/[,;\s]+/)[0];
-				if (!fc.search || access.value!=='group' || !familySearch.checked || String(fc.group)!==group.value.trim() ||
-					String(cfg.allowed_users[0])!==owner) {
-					showStatus('Выберите группу и включите поиск через общий аккаунт. Нажмите «Сохранить и запустить», затем вернитесь к входу по QR-коду.',true);
-					reveal(mtStatus);
-					return;
+				if (!owner || String((cfg.allowed_users || [])[0]) !== owner)
+					issues.push('Укажите Telegram ID владельца первым и сохраните настройки.');
+				if (!fc.search || access.value!=='group' || !familySearch.checked || String(fc.group)!==group.value.trim())
+					issues.push('Выберите группу, включите «Поиск через общий аккаунт Z-Library» и нажмите «Сохранить и запустить».');
+				if (!/^@?[a-z][a-z0-9_]{1,28}bot$/i.test(personal.value.trim()))
+					issues.push('Укажите @имя персонального бота Z-Library. Имя должно заканчиваться на bot.');
+				const id = mtID.value.trim(), hash = mtHash.value.trim();
+				if (id || hash) {
+					if (!/^[1-9]\d{0,9}$/.test(id) || Number(id) > 2147483647)
+						issues.push('Введите числовой api_id приложения Telegram.');
+					if (!/^[a-f0-9]{32}$/i.test(hash))
+						issues.push('Введите api_hash из 32 символов (0–9 и a–f).');
+				} else if (savedKeys === false) {
+					issues.push('На NanoPi нет ключей приложения Telegram. Для QR-кода нужны api_id и api_hash с my.telegram.org/apps. Токен BotFather не подходит.');
+				} else if (savedKeys === null) {
+					issues.push('Пока нет данных о ключах на NanoPi. Дождитесь ответа или введите api_id и api_hash приложения Telegram.');
 				}
-				ask('mt-login','Создать QR-код','Подключить Telegram владельца к NanoPi? Сессия на роутере имеет доступ к данным аккаунта. Участники выбранной группы смогут искать и заказывать книги от вашего имени. Убедитесь, что у вас есть разрешение на совместное использование.');
+				const lines = issues.map(function(item){return '• '+item;});
+				if (savedKeys && !id && !hash) lines.unshift('Используем ключи локального Bot API с NanoPi. Оставьте оба поля пустыми.');
+				if (!issues.length) lines.push('Можно создать QR-код.');
+				else if (attempt) lines.unshift('Запрос QR-кода не отправлен.');
+				requirements.textContent = lines.join('\n');
+				requirements.classList.toggle('kdb-problem',issues.length > 0);
+				return !issues.length;
 			}
-			const mtLogin = mtButton('Войти по QR-коду',requestLogin,true);
+			for (const el of [users,group,personal,mtID,mtHash,access,familySearch])
+				el.addEventListener('input',function(){checkLogin(false);});
+			const mtLogin = mtButton('Создать QR-код',function(){
+				if (linked || busy || confirming) return;
+				if (!checkLogin(true)) { reveal(requirements); return; }
+				submitMT('mt-login',{bot_name:personal.value.trim(),login:{api_id:mtID.value.trim(),api_hash:mtHash.value.trim()}});
+			},true);
+			mtForm.appendChild(E('div',{class:'kdb-confirm'},[
+				note('Подключайте только аккаунт владельца. После сканирования NanoPi получит доступ к облачным чатам Telegram. Участники группы смогут искать и заказывать книги от вашего имени. Убедитесь, что совместное использование разрешено.'),
+				requirements,bar(mtLogin)
+			]));
+			checkLogin(false);
 			const mtCheck = mtButton('Проверить сессию',function(){submitMT('mt-check');});
 			const mtLogout = mtButton('Завершить сессию',function(){
 				ask('mt-logout','Завершить для всей группы','Завершить сессию Telegram на NanoPi для всей группы?');
@@ -704,7 +736,7 @@ return view.extend({
 				ask('mt-forget','Удалить с роутера','Сначала завершите сессию NanoPi в Telegram → Настройки → Устройства. Удалить данные входа с роутера без обращения к Telegram?');
 			});
 			const refreshMT = mtButton('Обновить состояние',mtPoll);
-			const actions = bar(mtLogin,mtCheck,mtLogout,mtForget,refreshMT);
+			const actions = bar(mtCheck,mtLogout,mtForget,refreshMT);
 			mt.append(mtForm,actions,prompt,mtStatus,challenge);
 			controls();
 
@@ -753,7 +785,9 @@ return view.extend({
 					busy = !!s.busy;
 					if (busy || linked) closePrompt();
 					controls();
-					mtID.placeholder = mtHash.placeholder = s.saved ? 'Можно использовать сохранённые данные' : '';
+					savedKeys = !!s.saved;
+					mtID.placeholder = mtHash.placeholder = savedKeys ? 'Можно использовать сохранённые данные' : '';
+					checkLogin(false);
 					if (!busy) {
 						const expired = ticket && !s.message && !linked;
 						remember('');
@@ -787,11 +821,7 @@ return view.extend({
 				sending = true;
 				closePrompt();
 				try {
-					if (action==='mt-login') {
-						params = {bot_name:personal.value.trim(),login:{api_id:mtID.value.trim(),api_hash:mtHash.value.trim()}};
-						if (!params.bot_name) throw new Error('Укажите @имя персонального бота Z-Library.');
-						mtHash.value = '';
-					}
+					if (action==='mt-login') mtHash.value = '';
 					showStatus(action==='mt-login'?'Запрашиваем QR-код у Telegram…':'Выполняем запрос…');
 					reveal(mtStatus);
 					const started = await call(action,params);
@@ -801,6 +831,7 @@ return view.extend({
 					}
 					if (action==='mt-password') resetChallenge();
 				} catch(e) {
+					if (action==='mt-login') checkLogin(false);
 					showStatus(e.message || 'Не удалось выполнить запрос. Проверьте соединение с LuCI.',true);
 					reveal(mtStatus);
 					return;

@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 const source = fs.readFileSync('openwrt/luci/kindlebot.js', 'utf8');
 const config = JSON.parse(fs.readFileSync('config.example.json'));
 const nodes = [], errors = [], events = [];
-let saved, running = false, https_port = 443, dialogs = true, writable = true, mtPhase = 'invalid';
+let saved, running = false, https_port = 443, dialogs = true, writable = true, mtPhase = 'invalid', releaseStatus;
 const sessionStorage = Object.assign(new Map(),{
 	getItem(key){return this.get(key)||null;},setItem(key,x){this.set(key,x);},removeItem(key){this.delete(key);}
 });
@@ -55,12 +55,18 @@ const rpc = {
 			}
 			if(a==='mt-login'){
 				assert.equal(p.bot_name,'@MyExampleBot');
-				assert.equal(p.login.api_id,'42');
+				if (mtPhase==='stored') {
+					assert.deepEqual(p.login,{api_id:'',api_hash:''});
+					mtPhase='waiting';
+				} else {
+					assert.deepEqual(p.login,{api_id:'42',api_hash:'a'.repeat(32)});
+				}
 				if (mtPhase==='invalid') return {error:'Проверьте api_id и api_hash приложения Telegram.'};
 				return {ticket:'qr-test'};
 			}
 			if(a==='mt-status'){
-				if (mtPhase==='invalid'||mtPhase==='idle') return {busy:false,linked:false};
+				if (mtPhase==='delayed') await new Promise(resolve=>{releaseStatus=resolve;});
+				if (['invalid','idle','delayed','stored'].includes(mtPhase)) return {busy:false,linked:false,saved:mtPhase==='stored'};
 				if (mtPhase==='other') return {busy:true,own:false,expires_in:34};
 				assert.equal(p.id,'qr-test');
 				if (mtPhase==='rpc-error') throw new Error('RPC unavailable');
@@ -258,12 +264,23 @@ async function click(label) {
 	delete saved.cover_keys;
 	assert.deepEqual(saved.family,{group:-1009876543210, target:'reader', search:true, history:true, queries:true, inbox:false, daily:2});
 	assert.equal(saved.workers,1);
-	// Starting a login before the family options have been saved and loaded
-	// must explain the prerequisite without a dialog or a network request.
+	// The login action and missing settings are visible on opening the form.
+	// A late status response must not erase the group warning.
 	const notices = () => nodes.filter(n=>n.opts.role==='status').map(n=>n.textContent).join('\n');
+	const login = () => nodes.find(n=>n.label==='Создать QR-код');
 	dialogs = false;
-	await click('Войти по QR-коду');
+	mtPhase='delayed';
+	const unsaved = nodes.find(n=>n.opts.id==='kindlebot-telegram');
+	unsaved.open=true;
+	unsaved.ontoggle();
+	assert.equal(login().hidden,false);
 	assert.match(notices(),/Сохранить и запустить/);
+	await click('Создать QR-код');
+	assert.match(notices(),/Запрос QR-кода не отправлен/);
+	releaseStatus();
+	await tick();
+	assert.match(notices(),/Сохранить и запустить/);
+	assert.match(notices(),/my.telegram.org\/apps/);
 	assert(!events.includes('mt-login'));
 	Object.assign(config,saved);
 	async function openMT() {
@@ -276,31 +293,46 @@ async function click(label) {
 		await tick();
 		return mt;
 	}
+	mtPhase='invalid';
 	await openMT();
-	await click('Войти по QR-коду');
-	assert(!events.includes('mt-login'));
-	await click('Отмена');
-	assert(!events.includes('mt-login'));
-	await click('Войти по QR-коду');
-	await click('Создать QR-код');
+	assert.equal(login().hidden,false);
+	assert(!nodes.some(n=>n.label==='Войти по QR-коду'));
+	assert.doesNotMatch(notices(),/Сохранить и запустить/);
 	assert.match(notices(),/Укажите @имя/);
+	assert.match(notices(),/нет ключей приложения Telegram/);
+	const personal=control('Персональный бот Z-Library');
+	personal.value='@MyExampleBot';
+	personal.oninput();
+	assert.doesNotMatch(notices(),/Укажите @имя/);
+	await click('Создать QR-код');
+	assert.match(notices(),/api_id и api_hash/);
 	assert(!events.includes('mt-login'));
-	control('Персональный бот Z-Library').value='@MyExampleBot';
-	control('api_id приложения').value='42';
-	const hash = control('api_hash приложения');
-	hash.value='a'.repeat(32);
-	await click('Войти по QR-коду');
+	const id=control('api_id приложения'), hash=control('api_hash приложения');
+	for (const [badId,badHash,reason] of [
+		['42','',/api_hash из 32/],['','a'.repeat(32),/числовой api_id/],
+		['0042','a'.repeat(32),/числовой api_id/],['2147483648','a'.repeat(32),/числовой api_id/],
+		['42','x'.repeat(32),/api_hash из 32/]
+	]) {
+		id.value=badId;
+		hash.value=badHash;
+		await click('Создать QR-код');
+		assert.match(notices(),reason);
+		assert(!events.includes('mt-login'));
+	}
+	id.value='42';
+	hash.value='a'.repeat(32);hash.oninput();
+	assert.match(notices(),/Можно создать QR-код/);
+	assert(!events.includes('mt-login'));
 	await click('Создать QR-код');
 	assert.match(notices(),/Проверьте api_id/);
 	assert.equal(hash.value,'');
 	hash.value='a'.repeat(32);
 	mtPhase='waiting';
-	await click('Войти по QR-коду');
 	await click('Создать QR-код');
 	assert.equal(hash.value,'');
 	assert.deepEqual(events.slice(-2),['mt-login','mt-status']);
 	assert.match(notices(),/Ожидаем ответ Telegram/);
-	assert.equal(nodes.find(n=>n.label==='Войти по QR-коду').hidden,true);
+	assert.equal(login().hidden,true);
 	assert(!nodes.some(n=>n.opts.alt==='QR для подключения NanoPi'));
 	assert.equal([...sessionStorage.values()].some(x=>x.includes('qr-test')),true);
 	mtPhase='rpc-error';
@@ -323,18 +355,30 @@ async function click(label) {
 	assert.equal(pass.value,'');
 	assert.match(notices(),/Подключено · @MyExampleBot/);
 	assert.equal(sessionStorage.size,0);
-	assert.equal(nodes.find(n=>n.label==='Войти по QR-коду').hidden,true);
+	assert.equal(login().hidden,true);
 	mtPhase='other';
 	await openMT();
 	assert.match(notices(),/Ожидание до 34 с/);
 	assert.equal(qr(),undefined);
 	mtPhase='idle';
 	await poll();
-	assert.equal(nodes.find(n=>n.label==='Войти по QR-коду').hidden,false);
+	assert.equal(login().hidden,false);
+	mtPhase='stored';
+	await openMT();
+	assert.match(notices(),/ключи локального Bot API/);
+	control('Персональный бот Z-Library').value='@MyExampleBot';
+	control('api_id приложения').value='42';
+	const before=events.filter(e=>e==='mt-login').length;
+	await click('Создать QR-код');
+	assert.equal(events.filter(e=>e==='mt-login').length,before);
+	control('api_id приложения').value='';
+	await click('Создать QR-код');
+	assert.deepEqual(events.slice(-2),['mt-login','mt-status']);
+	assert.equal(mtPhase,'waiting');
 	const startEvents=events.length;
 	writable=false;
 	await openMT();
-	assert(!nodes.some(n=>n.label==='Войти по QR-коду'));
+	assert(!login());
 	assert(!events.slice(startEvents).some(action=>action.startsWith('mt-')));
 	writable=true;
 	location.protocol='http:';
@@ -347,7 +391,7 @@ async function click(label) {
 			'https://192.168.1.1'+(port===443?'':':8443')+'/cgi-bin/luci/admin/services/kindlebot');
 		assert.equal(nodes.find(n=>n.label==='Подключить Amazon').disabled,true);
 		assert(!nodes.some(n=>n.label==='Ключ Google Books API' || n.label==='Токен Hardcover'));
-		assert(!nodes.some(n=>n.label==='Войти по QR-коду'));
+		assert(!login());
 		assert(nodes.find(n=>n.label==='Перейти к входу по HTTPS').opts.href.endsWith('/kindlebot#kindlebot-telegram'));
 		assert.equal(nodes.find(n=>n.opts.type==='password').disabled,true);
 	}

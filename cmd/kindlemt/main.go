@@ -125,7 +125,7 @@ func (t *task) execute(ctx context.Context) error {
 			}
 		}()
 	}
-	opt := telegram.Options{SessionStorage: &session.FileStorage{Path: key}, Device: telegram.DeviceConfig{DeviceModel: "NanoPi R3S", SystemVersion: "OpenWrt", AppVersion: "KindleDeliveryBot 3.6.2"}}
+	opt := telegram.Options{SessionStorage: &session.FileStorage{Path: key}, Device: telegram.DeviceConfig{DeviceModel: "NanoPi R3S", SystemVersion: "OpenWrt", AppVersion: "KindleDeliveryBot 3.6.3"}}
 	var loggedIn qrlogin.LoggedIn
 	if login {
 		dispatcher := tg.NewUpdateDispatcher()
