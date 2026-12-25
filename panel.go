@@ -109,7 +109,7 @@ func (b *Bot) handle(ctx context.Context, u Update) error {
 		text, rows, e = c.zInput(m)
 	} else if p.Gallery != nil && m.Document == nil && m.Text != "" && !strings.HasPrefix(strings.TrimSpace(m.Text), "/") {
 		if m.Origin != nil || strings.ContainsAny(m.Text, "\r\n") || len([]rune(m.Text)) > 260 || strings.Contains(m.Text, "/book_") {
-			text, rows, e = c.galleryPage("Для поиска в Open Library введите запрос одной строкой. Для Z-Library откройте /zlib.")
+			text, rows, e = c.galleryPage("Для поиска обложки введите запрос одной строкой. Для Z-Library откройте /zlib.")
 		} else {
 			text, rows, e = c.coverAction("requery", m.Text)
 		}

@@ -64,7 +64,7 @@ func (c *chat) coverPrompt(warning string) (string, Rows, error) {
 	if warning == "" {
 		warning = coverHint
 	}
-	return "Своя обложка\n\n" + name + "\n" + hint + "\n\n" + warning, Rows{{{"🔎 Найти в Open Library", "lookup:" + c.p.Nonce}}, {{"← Назад", "coverback:" + c.p.Nonce}, {"Отменить книгу", "cancel:" + c.p.Nonce}}}, nil
+	return "Своя обложка\n\n" + name + "\n" + hint + "\n\n" + warning, Rows{{{"🔎 Найти обложку · все каталоги", "lookup:" + c.p.Nonce}}, {{"← Назад", "coverback:" + c.p.Nonce}, {"Отменить книгу", "cancel:" + c.p.Nonce}}}, nil
 }
 
 func (c *chat) receiveCover(m Message) (string, Rows, error) {

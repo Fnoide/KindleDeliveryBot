@@ -23,6 +23,8 @@ type setupRequest struct {
 	Password  string     `json:"password"`
 	BotName   string     `json:"bot_name"`
 	CoverID   int64      `json:"cover_id"`
+	CoverRef  string     `json:"cover_ref"`
+	Source    string     `json:"source"`
 	Query     coverQuery `json:"query"`
 	Work      string     `json:"work"`
 	CoverSize int64      `json:"cover_size"`
@@ -70,6 +72,8 @@ func publicSettings(file string) (Params, error) {
 	result["storage"] = options
 	result["suggested"] = suggestDataDir(c, options)
 	c.Token = ""
+	result["cover_sources"] = c.CoverKeys.sources()
+	c.CoverKeys = coverKeys{}
 	// Wrapping JSON as a string avoids ubus converting empty arrays and large IDs.
 	settings, e := json.Marshal(c)
 	if e != nil {
@@ -107,6 +111,9 @@ func saveSettings(ctx context.Context, file string, req rpcRequest) error {
 	}
 	if c.Token == "" {
 		c.Token = old.Token
+	}
+	if e := c.CoverKeys.merge(old.CoverKeys); e != nil {
+		return e
 	}
 	if err := c.validateFamily(); err != nil {
 		return err
@@ -183,12 +190,18 @@ func rpcCall(ctx context.Context, file, method string, req rpcRequest) (Params, 
 			}
 			return c.groupInfo(ctx, p.Group)
 		case "cover-search", "cover-editions":
-			if _, err := loadConfig(file); err != nil {
+			cfg, err := loadConfig(file)
+			if err != nil {
 				return nil, err
 			}
 			var res coverResults
-			var err error
-			if req.Action == "cover-search" {
+			if req.Action == "cover-search" && p.Source != "" {
+				res, err = catalog.find(ctx, p.Query, p.Source, cfg.CoverKeys)
+				for i, h := range res.Hits {
+					res.Hits[i].Thumb = imageURL(h.key(), false)
+				}
+			} else if req.Action == "cover-search" {
+				// Older LuCI versions expect numeric Open Library IDs only.
 				res, err = catalog.search(ctx, p.Query)
 			} else {
 				res.Work = p.Work
@@ -308,13 +321,20 @@ func uploadAction(ctx context.Context, file, action string, p setupRequest) (Par
 	if e != nil {
 		return nil, e
 	}
-	if p.CoverID < 0 || p.CoverID > 9999999999 || p.CoverID != 0 && p.CoverSize != 0 {
+	ref := p.CoverRef
+	if p.CoverID != 0 {
+		if ref != "" {
+			return nil, errCoverFile
+		}
+		ref = strconv.FormatInt(p.CoverID, 10)
+	}
+	if ref != "" && (imageURL(ref, true) == "" || p.CoverSize != 0) {
 		return nil, errCoverFile
 	}
-	if p.CoverSize < 0 || p.CoverSize > maxCover || (p.CoverSize > 0 || p.CoverID != 0 || action == "stage" || action == "book-info") && !coverAllowed(name, p.Choice.Mode) {
+	if p.CoverSize < 0 || p.CoverSize > maxCover || (p.CoverSize > 0 || ref != "" || action == "stage" || action == "book-info") && !coverAllowed(name, p.Choice.Mode) {
 		return nil, errCoverFile
 	}
-	if p.Choice.Mode == "cover" && p.CoverSize == 0 && p.CoverID == 0 && action != "stage" && action != "book-info" {
+	if p.Choice.Mode == "cover" && p.CoverSize == 0 && ref == "" && action != "stage" && action != "book-info" {
 		return nil, errCoverRequired
 	}
 	if p.Size <= 0 || p.Size > c.Max*mib {
@@ -356,8 +376,8 @@ func uploadAction(ctx context.Context, file, action string, p setupRequest) (Par
 		return nil, errors.New("Неизвестный шаг загрузки")
 	}
 	var cover []byte
-	if p.CoverID > 0 {
-		cover, e = catalog.download(ctx, p.CoverID)
+	if ref != "" {
+		cover, e = catalog.download(ctx, ref)
 		if e != nil {
 			return nil, e
 		}

@@ -16,6 +16,7 @@ import (
 const mib = 1 << 20
 
 type Config struct {
+	CoverKeys  coverKeys       `json:"cover_keys,omitzero"`
 	Family     FamilyConfig    `json:"family"`
 	Token      string          `json:"telegram_token"`
 	Users      []int64         `json:"allowed_users"`

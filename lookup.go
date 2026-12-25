@@ -165,33 +165,55 @@ func suggestQuery(file, name string) coverQuery {
 }
 
 type coverHit struct {
-	ID     int64  `json:"id"`
+	// ID is retained for Open Library and drafts saved before v3.6.2.
+	ID     int64  `json:"id,omitempty"`
+	Ref    string `json:"ref,omitempty"`
+	Thumb  string `json:"thumb,omitempty"` // only populated for LuCI
 	Title  string `json:"title"`
 	Author string `json:"author,omitempty"`
 }
 type coverResults struct {
-	Hits   []coverHit `json:"hits"`
-	Work   string     `json:"work,omitempty"`
-	Title  string     `json:"title,omitempty"`
-	Author string     `json:"author,omitempty"`
+	Hits        []coverHit `json:"hits"`
+	Unavailable []string   `json:"unavailable,omitempty"`
+	Work        string     `json:"work,omitempty"`
+	Title       string     `json:"title,omitempty"`
+	Author      string     `json:"author,omitempty"`
 }
 
 const searchLimit = 18
 
 var workPattern = regexp.MustCompile(`^/works/OL[0-9]{1,14}W$`)
-var errCatalog = errors.New("Open Library сейчас недоступна. Повторите поиск позже или загрузите свою обложку.")
+var errCatalog = errors.New("Каталог сейчас недоступен. Повторите поиск позже или загрузите свою обложку.")
 var errImage = errors.New("Не удалось загрузить эту обложку. Выберите другую или прикрепите свою.")
 var errQuery = errors.New("Укажите название книги или ISBN.")
 
-// Requests only target fixed, public catalogue endpoints. The cover
-// service redirects image downloads to Internet Archive storage nodes.
+// Never redirect authenticated metadata requests. Images may be served by
+// another host, but only within the original catalogue's known CDN.
 func catalogRedirect(req *http.Request, via []*http.Request) error {
 	u := req.URL
-	host := strings.ToLower(u.Hostname())
-	if len(via) > 4 || u.Scheme != "https" || u.User != nil || u.Port() != "" || !(host == "openlibrary.org" || host == "covers.openlibrary.org" || host == "archive.org" || strings.HasSuffix(host, ".archive.org")) {
+	if len(via) == 0 || len(via) > 4 || u.Scheme != "https" || u.User != nil || u.Port() != "" {
 		return http.ErrUseLastResponse
 	}
-	return nil
+	from, to := via[0].URL.Host, u.Host
+	switch from {
+	case "openlibrary.org", "covers.openlibrary.org":
+		if to == from || to == "archive.org" || strings.HasSuffix(to, ".archive.org") {
+			return nil
+		}
+	case "commons.wikimedia.org":
+		if to == from || to == "upload.wikimedia.org" {
+			return nil
+		}
+	case "books.google.com":
+		if to == from || to == "books.googleusercontent.com" {
+			return nil
+		}
+	default:
+		if (appleHost.MatchString(from) && appleHost.MatchString(to)) || (from == "images.hardcover.app" && to == from) {
+			return nil
+		}
+	}
+	return http.ErrUseLastResponse
 }
 
 type library struct {
@@ -222,6 +244,10 @@ func (l *library) get(ctx context.Context, address string, limit int64) ([]byte,
 	if e != nil {
 		return nil, errCatalog
 	}
+	return l.read(req, limit)
+}
+
+func (l *library) read(req *http.Request, limit int64) ([]byte, error) {
 	req.Header.Set("User-Agent", "KindleDeliveryBot (https://github.com/Fnoide/KindleDeliveryBot)")
 	resp, e := l.client.Do(req)
 	if e != nil {
@@ -241,7 +267,7 @@ func (r *coverResults) add(id int64, title, author string) {
 	if id <= 0 || id > 9999999999 || len(r.Hits) >= searchLimit || slices.ContainsFunc(r.Hits, func(h coverHit) bool { return h.ID == id }) {
 		return
 	}
-	r.Hits = append(r.Hits, coverHit{id, fieldText(title, 130), fieldText(author, 90)})
+	r.Hits = append(r.Hits, coverHit{ID: id, Title: fieldText(title, 130), Author: fieldText(author, 90)})
 }
 func (l *library) search(ctx context.Context, q coverQuery) (coverResults, error) {
 	q = q.clean()
@@ -320,11 +346,12 @@ func (l *library) editions(ctx context.Context, res *coverResults) error {
 func coverURL(id int64, size string) string {
 	return fmt.Sprintf("https://covers.openlibrary.org/b/id/%d-%s.jpg?default=false", id, size)
 }
-func (l *library) download(ctx context.Context, id int64) ([]byte, error) {
-	if id <= 0 || id > 9999999999 {
+func (l *library) download(ctx context.Context, ref string) ([]byte, error) {
+	address := imageURL(ref, true)
+	if address == "" {
 		return nil, errImage
 	}
-	b, e := l.get(ctx, coverURL(id, "L"), maxCover)
+	b, e := l.get(ctx, address, maxCover)
 	if e != nil {
 		return nil, errImage
 	}

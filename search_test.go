@@ -27,7 +27,7 @@ func TestLiveOpenLibrary(t *testing.T) {
 	}
 	var img []byte
 	for _, h := range res.Hits[:min(3, len(res.Hits))] {
-		img, err = catalog.download(t.Context(), h.ID)
+		img, err = catalog.download(t.Context(), h.key())
 		if err == nil {
 			break
 		}
@@ -84,19 +84,28 @@ func mockLibrary(t *testing.T) {
 	img := testCover(t)
 	catalog = &library{client: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		if r.Method != "GET" || r.Body != nil || r.URL.Scheme != "https" {
-			t.Fatalf("unexpected request %v", r)
+			t.Errorf("unexpected request %v", r)
 		}
 		switch r.URL.Host + r.URL.Path {
 		case "openlibrary.org/search.json":
 			q := r.URL.Query()
 			if q.Get("title") != "Война и мир" || q.Get("author") != "Лев Толстой" || q.Has("isbn") {
-				t.Fatal(q)
+				t.Error(q)
 			}
 			return response(200, `{"docs":[{"key":"/works/OL5W","title":"Other","cover_i":27},{"key":"/works/OL2W","title":"Война и мир","cover_i":31,"author_name":["Лев Толстой"],"editions":{"numFound":7,"docs":[{"title":"Война и мир","cover_i":31}]}},{"key":"/works/OL1W","title":"Война и мир","cover_i":31}]}`), nil
 		case "openlibrary.org/works/OL2W.json":
 			return response(200, `{"covers":[31,-2,32,32,0]}`), nil
 		case "covers.openlibrary.org/b/id/32-L.jpg":
 			return response(200, string(img)), nil
+		case "itunes.apple.com/search":
+			if r.URL.Query().Get("term") == "Дюна Герберт" {
+				return response(200, appleReply), nil
+			}
+			return response(200, `{"results":[]}`), nil
+		case "is1-ssl.mzstatic.com/image/thumb/Publication/a.jpg/1200x1200bb.jpg":
+			return response(200, string(img)), nil
+		case "www.wikidata.org/w/api.php":
+			return response(200, `{"search":[]}`), nil
 		default:
 			return response(404, ""), nil
 		}
@@ -114,7 +123,7 @@ func TestGallery(t *testing.T) {
 	_, rows, e := c.click("lookup:" + c.p.Nonce)
 	must(t, e)
 	_, img := rows.keyboard()
-	if img != 31 || len(c.p.Gallery.Hits) != 2 {
+	if img != coverURL(31, "M") || len(c.p.Gallery.Hits) != 2 {
 		t.Fatal(c.p.Gallery)
 	}
 	old := c.p.Nonce
@@ -129,7 +138,7 @@ func TestGallery(t *testing.T) {
 	_, rows, e = c.click("browse:" + c.p.Nonce + ":1")
 	must(t, e)
 	_, img = rows.keyboard()
-	if img != 32 {
+	if img != coverURL(32, "M") {
 		t.Fatal(img)
 	}
 	_, _, e = c.click("pickcover:" + c.p.Nonce)
@@ -178,5 +187,47 @@ func TestGalleryPreviewFallback(t *testing.T) {
 	must(t, e)
 	if id != 123 || calls != 2 {
 		t.Fatal(id, calls)
+	}
+}
+
+func TestGallerySourceChoice(t *testing.T) {
+	mockLibrary(t)
+	s := fixture(t)
+	id, e := s.enqueue(7, 51, Choice{}, "123.fb2", int64(len(catalogFB2)), func(w io.Writer) error { _, err := io.WriteString(w, catalogFB2); return err })
+	must(t, e)
+	c := chat{Bot: &Bot{s, nil}, ctx: t.Context(), uid: 7, p: Prefs{Panel: 123, Draft: id, Kind: "book"}}
+	_, _, e = c.devices("epub")
+	must(t, e)
+	_, _, e = c.click("lookup:" + c.p.Nonce)
+	must(t, e)
+	prev := c.p.Nonce
+	text, _, e := c.click("catalog:" + prev + ":apple")
+	must(t, e)
+	if !strings.Contains(text, "Apple Books") || c.p.Gallery.Source != "apple" || len(c.p.Gallery.Hits) != 0 {
+		t.Fatal(text)
+	}
+	if _, _, e = c.click("catalog:" + prev + ":ol"); e != stale {
+		t.Fatal("stale choice accepted")
+	}
+	text, rows, e := c.coverAction("requery", "Дюна | Герберт")
+	must(t, e)
+	keys, thumb := rows.keyboard()
+	if !strings.Contains(text, "Apple Books") || thumb != imageURL(testAppleRef, false) || keys[0][1]["url"] != imageURL(testAppleRef, true) {
+		t.Fatal(text, keys)
+	}
+	for _, row := range keys {
+		for _, button := range row {
+			if data, ok := button["callback_data"].(string); ok && (len(data) > 64 || strings.Contains(data, "mzstatic")) {
+				t.Fatal(data)
+			}
+		}
+	}
+	must(t, c.save(c.uid, c.p))
+	c.p, e = c.prefs(c.uid)
+	must(t, e)
+	_, _, e = c.click("pickcover:" + c.p.Nonce)
+	must(t, e)
+	if yes, _ := c.hasCover(c.uid, id); !yes || c.p.Gallery != nil {
+		t.Fatal("persisted choice not applied")
 	}
 }

@@ -41,7 +41,7 @@ const rpc = {
 	declare({method}) {
 		return async function(a, b) {
 			events.push(method === 'setup' ? a : method);
-			if (method === 'get') return { settings:JSON.stringify(config), revision:'1', has_token:!!saved, accounts:saved?['one']:[], suggested:'/opt/kindlebot/data' };
+			if (method === 'get') return { settings:JSON.stringify(config), revision:'1', has_token:!!saved, accounts:saved?['one']:[], suggested:'/opt/kindlebot/data', cover_sources:['ol','apple','wiki','hardcover'] };
 			if (method === 'status') return { running, enabled:false, https_port };
 			if (method === 'control') { running = true; return {success:true}; }
 			if (method === 'save') {
@@ -106,7 +106,12 @@ const rpc = {
 				return {query:{title:'Книга',author:'Автор'}};
 			}
 			if (a === 'cover-search') {
-				assert.deepEqual(p,{query:{title:'Книга',author:'Автор'}});
+				assert.deepEqual(p.query,{title:'Книга',author:'Автор'});
+				if (p.source === 'all') return {results:{hits:[
+					{id:100,thumb:'https://covers.openlibrary.org/b/id/100-M.jpg?default=false'},
+					{title:'Книга',author:'Автор',ref:'apple:is1-ssl.mzstatic.com/image/thumb/abc',thumb:'https://is1-ssl.mzstatic.com/image/thumb/abc/300x300bb.jpg'}
+				],unavailable:['Wikidata']}};
+				assert.equal(p.source,'ol');
 				return {results:{work:'/works/OL1W',hits:[{id:100}]}};
 			}
 			if (a === 'cover-editions') {
@@ -114,7 +119,8 @@ const rpc = {
 				return {results:{hits:[{id:100},{id:101}]}};
 			}
 			if (a === 'upload' && p.id === 'preload') {
-				assert.equal(p.cover_id,101);
+				assert.equal(p.cover_ref,'apple:is1-ssl.mzstatic.com/image/thumb/abc');
+				assert.equal(p.cover_id,undefined);
 				assert.equal(p.cover_size,undefined);
 				assert.deepEqual(uploads,['/path/test.part']);
 				return {job:44};
@@ -212,13 +218,25 @@ async function click(label) {
 	await kind.onchange();
 	await click('Заполнить из файла');
 	assert.deepEqual(events.slice(-2),['stage','book-info']);
+	const control = label => nodes.find(n=>n.tag==='label' && n.children[0].label===label).children[1].children[0];
+	const source=control('Где искать');
+	assert.deepEqual(source.children.map(c=>c.opts.value),['all','ol','apple','wiki','hardcover']);
+	source.value='ol';
+	source.onchange();
 	await click('Найти обложки');
 	assert.deepEqual(events.slice(-2),['cover-search','cover-editions']);
 	assert.equal(nodes.some(n=>n.label==='Выбрать №3'),false);
 	await click('Выбрать №2');
 	assert.match(nodes.find(n=>n.tag==='img').src,/101-M.jpg/);
+	source.value='all';
+	source.onchange();
+	await click('Найти обложки');
+	assert(nodes.some(n=>n.tag==='small' && n.label==='Apple Books'));
+	assert(nodes.some(n=>n.textContent && n.textContent.includes('Недоступны · Wikidata')));
+	await click('Выбрать №2');
+	assert.match(nodes.find(n=>n.tag==='img').src,/mzstatic\.com/);
 	await click('Отправить');
-	assert.deepEqual(events.slice(-3),['cover-search','cover-editions','upload']);
+	assert.deepEqual(events.slice(-2),['cover-search','upload']);
 	await click('Проверить состояние');
 	const keys = nodes.filter(n=>n.tag==='input' && !n.opts.accept && !n.maxLength);
 	keys[3].value='42'; keys[4].value='a'.repeat(32);
@@ -226,14 +244,18 @@ async function click(label) {
 	assert.deepEqual(events.slice(-2),['local-install','local-status']);
 	assert.equal(keys[4].value,'');
 	assert(!nodes.some(n=>n.label==='Открыть LuCI по HTTPS'));
-	const control = label => nodes.find(n=>n.tag==='label' && n.children[0].label===label).children[1].children[0];
 	const mode = control('Кто может отправлять книги');
 	mode.value='group';mode.onchange();
 	control('ID группы').value='-1009876543210';
 	await click('Проверить группу');
 	control('Поиск через общий аккаунт Z-Library').checked=true;
 	control('Запросов на скачивание на человека за 24 ч').value='2';
+	control('Ключ Google Books API').value='example-key';
+	control('Удалить ключ Hardcover').checked=true;
 	await click('Сохранить и запустить');
+	assert.deepEqual(saved.cover_keys,{google:'example-key',clear_hardcover:true});
+	assert.equal(control('Ключ Google Books API').value,'');
+	delete saved.cover_keys;
 	assert.deepEqual(saved.family,{group:-1009876543210, target:'reader', search:true, history:true, queries:true, inbox:false, daily:2});
 	assert.equal(saved.workers,1);
 	// Starting a login before the family options have been saved and loaded
@@ -324,6 +346,7 @@ async function click(label) {
 		assert.equal(nodes.find(n=>n.label==='Открыть LuCI по HTTPS').opts.href,
 			'https://192.168.1.1'+(port===443?'':':8443')+'/cgi-bin/luci/admin/services/kindlebot');
 		assert.equal(nodes.find(n=>n.label==='Подключить Amazon').disabled,true);
+		assert(!nodes.some(n=>n.label==='Ключ Google Books API' || n.label==='Токен Hardcover'));
 		assert(!nodes.some(n=>n.label==='Войти по QR-коду'));
 		assert(nodes.find(n=>n.label==='Перейти к входу по HTTPS').opts.href.endsWith('/kindlebot#kindlebot-telegram'));
 		assert.equal(nodes.find(n=>n.opts.type==='password').disabled,true);

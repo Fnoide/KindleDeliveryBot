@@ -104,7 +104,7 @@ func (c *chat) command(cmd string) (string, Rows, error) {
 		if c.cfg.family() {
 			return "Прикрепите книгу документом или выберите поиск в меню. Участники группы видят общую историю, если она включена. Черновики и очередь видны только вам.\n\n/start — открыть меню\n/queue — мои задания\n/cancel — удалить текущий черновик", Rows{queueButton, home}, nil
 		}
-		return "Прикрепите книгу документом в этом чате. После выбора формата можно найти обложку в Open Library или прикрепить свою. Кнопка с названием Kindle отправляет файл. Звезда закрепляет устройство в начале списка.\n\n/start — вернуть меню в конец чата\n/zlib — поиск через персонального бота Z-Library\n/queue — черновики, история и повтор\n/inbox — выбрать файл на NanoPi\n/stats — ресурсы NanoPi\n/cancel — удалить текущий черновик", Rows{queueButton, home}, nil
+		return "Прикрепите книгу документом в этом чате. После выбора формата можно найти обложку в книжных каталогах или прикрепить свою. Кнопка с названием Kindle отправляет файл. Звезда закрепляет устройство в начале списка.\n\n/start — вернуть меню в конец чата\n/zlib — поиск через персонального бота Z-Library\n/queue — черновики, история и повтор\n/inbox — выбрать файл на NanoPi\n/stats — ресурсы NanoPi\n/cancel — удалить текущий черновик", Rows{queueButton, home}, nil
 	}
 	return "Прикрепите книгу, мангу или комикс как документ.", Rows{queueButton, home}, nil
 }
@@ -173,7 +173,7 @@ func (c *chat) devices(mode string) (string, Rows, error) {
 		if mode == "cover" && !has {
 			return c.coverPrompt("")
 		}
-		r.add("🔎 Найти обложку · Open Library", "lookup:"+c.p.Nonce)
+		r.add("🔎 Найти обложку · все каталоги", "lookup:"+c.p.Nonce)
 		if has {
 			cover = "\nОбложка · своя"
 			r = append(r, []Button{{"Заменить обложку", "cover:" + c.p.Nonce}, {"Убрать", "uncover:" + c.p.Nonce}})
@@ -318,7 +318,7 @@ func (c *chat) click(data string) (string, Rows, error) {
 		return c.ask()
 	case "format":
 		return c.devices(b)
-	case "lookup", "bytitle", "byisbn", "browse", "pickcover":
+	case "lookup", "catalog", "bytitle", "byisbn", "browse", "pickcover":
 		return c.coverAction(op, b)
 	case "cover":
 		return c.coverPrompt("")

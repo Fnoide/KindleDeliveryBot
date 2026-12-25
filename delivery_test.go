@@ -215,6 +215,38 @@ func TestLuCIFile(t *testing.T) {
 	if len(j.Cover) == 0 || j.Output != "a.epub" {
 		t.Fatal("missing online cover")
 	}
+	p.Query = coverQuery{Title: "Дюна", Author: "Герберт"}
+	p.Source = "apple"
+	hits = call("cover-search")["results"].(coverResults).Hits
+	if len(hits) != 1 || hits[0].Ref != testAppleRef || hits[0].Thumb != imageURL(testAppleRef, false) {
+		t.Fatal(hits)
+	}
+	p.Name = "b.epub"
+	p.Choice.Mode = "cover"
+	p.CoverRef = hits[0].Ref
+	if _, err = uploadAction(t.Context(), file, "prepare", p); err == nil {
+		t.Fatal("two web sources accepted")
+	}
+	p.CoverID = 0
+	p.CoverSize = 256
+	if _, err = uploadAction(t.Context(), file, "prepare", p); err == nil {
+		t.Fatal("manual and web covers accepted")
+	}
+	p.CoverSize = 0
+	p.CoverRef = "https://example.org/1.jpg"
+	if _, err = uploadAction(t.Context(), file, "prepare", p); err == nil {
+		t.Fatal("arbitrary URL accepted")
+	}
+	p.CoverRef = hits[0].Ref
+	task = call("prepare")
+	p.ID = task["id"].(string)
+	must(t, os.WriteFile(task["path"].(string), []byte(catalogFB2), 0600))
+	call("upload")
+	j, err = s.claim()
+	must(t, err)
+	if len(j.Cover) == 0 || j.Mode != "cover" {
+		t.Fatal("Apple image missing")
+	}
 	p.Name = "a.epub"
 	p.Choice.Mode = "keep"
 	if _, err = uploadAction(t.Context(), file, "prepare", p); err == nil {

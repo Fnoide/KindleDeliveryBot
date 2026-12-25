@@ -159,6 +159,7 @@ return view.extend({
 		let coverModes = [], previewURL = '', chosenCover = 0, staged = null;
 		function clearCover() {
 			chosenCover = 0;
+			preview.title = '';
 			cover.value = '';
 			if (previewURL) URL.revokeObjectURL(previewURL);
 			previewURL = '';
@@ -186,7 +187,11 @@ return view.extend({
 				preview.hidden = false;
 			} else preview.hidden = true;
 		});
-		const search = E('details', {}, [E('summary', {}, 'Найти обложку в Open Library')]);
+		const search = E('details', {}, [E('summary', {}, 'Найти обложку')]);
+		const catalogNames = {ol:'Open Library', apple:'Apple Books', wiki:'Wikidata', google:'Google Books', hardcover:'Hardcover'};
+		const sources = Array.isArray(state.cover_sources) ? state.cover_sources : ['ol'];
+		const source = choice(search, 'Где искать', [['all','Все каталоги']].concat(sources.map(s=>[s,catalogNames[s]])));
+		source.value = 'all';
 		const title = text(search, 'Название или ISBN', '');
 		const author = text(search, 'Автор', '');
 		title.maxLength = 150;
@@ -201,24 +206,28 @@ return view.extend({
 			title.value = author.value = searchInfo.textContent = '';
 			gallery.replaceChildren();
 		}
-		function coverURL(id) {
-			return 'https://covers.openlibrary.org/b/id/' + id + '-M.jpg?default=false';
-		}
-		function showResults(hits) {
+		function showResults(hits, unavailable) {
 			gallery.replaceChildren();
-			searchInfo.textContent = hits.length ? 'Нажмите на обложку, чтобы выбрать её.' :
-				'Обложек не нашлось. Попробуйте другое название или уберите автора.';
+			const missing = (unavailable || []).join(', ');
+			searchInfo.textContent = (hits.length ? 'Нажмите на обложку, чтобы выбрать её.' :
+				(missing ? 'Нет результатов. Повторите поиск позже или загрузите свою обложку.' :
+				'Обложек не нашлось. Попробуйте другое название или уберите автора.')) +
+				(missing ? '\nНедоступны · ' + missing : '');
 			hits.forEach(function(hit, index) {
+				const provider = catalogNames[hit.ref ? hit.ref.split(':')[0] : 'ol'];
+				const thumb = hit.thumb || ('https://covers.openlibrary.org/b/id/' + hit.id + '-M.jpg?default=false');
 				const btn = button('Выбрать №' + (index + 1), function() {
 					clearCover();
-					chosenCover = hit.id;
-					preview.src = coverURL(hit.id);
+					chosenCover = hit.ref || hit.id;
+					preview.src = thumb;
+					preview.title = btn.title;
 					preview.hidden = removeCover.hidden = false;
 					search.open = false;
 				});
-				btn.title = [hit.title, hit.author].filter(Boolean).join(' · ');
-				btn.appendChild(E('img', {src:coverURL(hit.id), alt:'№' + (index+1), loading:'lazy',
-					referrerpolicy:'no-referrer', style:'display:block;width:6rem;height:9rem;object-fit:contain'}));
+				btn.title = [provider,hit.title,hit.author].filter(Boolean).join(' · ');
+				btn.append(E('img', {src:thumb, alt:hit.title || '№' + (index+1), loading:'lazy',
+					referrerpolicy:'no-referrer', style:'display:block;width:6rem;height:9rem;object-fit:contain;margin:.3rem auto'}),
+					E('small', {style:'display:block'}, provider));
 				btn.style.height = 'auto';
 				gallery.appendChild(btn);
 			});
@@ -269,7 +278,7 @@ return view.extend({
 			searchInfo.textContent = 'Ищем обложки…';
 			form.disabled = true;
 			try {
-				const res = (await call('cover-search', {query:q})).results;
+				const res = (await call('cover-search', {query:q,source:source.value})).results;
 				const hits = res.hits || [];
 				if (res.work && hits.length < 18) {
 					try {
@@ -279,12 +288,13 @@ return view.extend({
 						});
 					} catch(e) { if (!hits.length) throw e; }
 				}
-				showResults(hits.slice(0,18));
+				showResults(hits.slice(0,18),res.unavailable);
 			} catch(e) {
 				searchInfo.textContent = e.message;
 			} finally { form.disabled = false; }
 		}
-		search.append(note('Данные можно прочитать на NanoPi из FB2, FBZ, FB2.ZIP или EPUB. В других форматах используется имя файла. В Open Library уйдут только поля поиска после нажатия «Найти обложки».'),
+		source.addEventListener('change',function(){gallery.replaceChildren(); searchInfo.textContent = '';});
+		search.append(note('После нажатия «Найти обложки» каталоги получают название и автора либо ISBN. Wikidata ищет только по названию. На NanoPi можно прочитать данные FB2, FBZ, FB2.ZIP или EPUB. В других форматах используется имя файла.'),
 			bar(button('Заполнить из файла', inspectBook), button('Найти обложки', findCovers)), searchInfo, gallery);
 		coverRow.appendChild(search);
 		function showCover() {
@@ -351,8 +361,11 @@ return view.extend({
 			if (!f || !target.value || format.disabled || !format.value) throw new Error('Выберите файл, тип издания, формат и Kindle.');
 			const params = { choice: { target: target.value, mode: format.value }, size: f.size, name: f.name };
 			const img = coverRow.hidden || chosenCover ? null : cover.files[0];
-			if (!coverRow.hidden && chosenCover) params.cover_id = chosenCover;
-			if (format.value === 'cover' && !img && !params.cover_id) throw new Error('Сначала выберите обложку.');
+			if (!coverRow.hidden && chosenCover) {
+				if (typeof chosenCover === 'string') params.cover_ref = chosenCover;
+				else params.cover_id = chosenCover;
+			}
+			if (format.value === 'cover' && !img && !params.cover_id && !params.cover_ref) throw new Error('Сначала выберите обложку.');
 			if (img) params.cover_size = img.size;
 			form.disabled = true;
 			try {
@@ -802,6 +815,26 @@ return view.extend({
 				else { window.clearTimeout(mtTimer); ++revision; closePrompt(); resetChallenge(); }
 			});
 		}
+		const coverSettings = E('details', {class:'cbi-section'}, [E('summary', {}, 'Поиск обложек')]);
+		coverSettings.appendChild(note('Open Library, Apple Books и Wikidata работают без ключей. Для подключения дополнительных каталогов сохраните их ключи и нажмите «Сохранить и запустить».'));
+		const keys = {};
+		const clearKeys = {};
+		if (!secure) coverSettings.appendChild(note('Для изменения ключей откройте LuCI по HTTPS.'));
+		else for (const id of ['google','hardcover']) {
+			const label = catalogNames[id];
+			const input = text(coverSettings, id === 'google' ? 'Ключ Google Books API' : 'Токен Hardcover', '', '', 'password');
+			keys[id] = input;
+			input.maxLength = id === 'google' ? 256 : 4096;
+			if (sources.includes(id)) {
+				input.placeholder = 'Ключ сохранён · для замены введите новый';
+				const clear = E('input',{type:'checkbox'});
+				clearKeys[id] = clear;
+				field(coverSettings,'Удалить ключ ' + label,clear);
+				clear.addEventListener('change',function(){input.disabled = clear.checked;});
+			}
+			coverSettings.appendChild(E('a',{href:id === 'google' ? 'https://console.cloud.google.com/apis/library/books.googleapis.com' :
+				'https://hardcover.app/account/api',target:'_blank',referrerpolicy:'no-referrer',rel:'noopener noreferrer'},label + ' ↗'));
+		}
 		function familySettings(targets) {
 			if (access.value !== 'group') return {group:0};
 			if (!device.value && Object.keys(targets).length===1) device.value=Object.keys(targets)[0];
@@ -826,13 +859,21 @@ return view.extend({
 				local_api_dir:local ? local.value.trim() : cfg.local_api_dir, data_dir:dir.value.trim(), max_local_mb:Number(max.value), max_queue_mb:Number(queue.value),
 				workers:Number(workers.value), nice:Number(nice.value), conversion_timeout_sec:Number(timeout.value),
 				converter_image:image.value.trim(), converter_memory:memory.value.trim() });
+			if (secure) {
+				conf.cover_keys = {};
+				for (const id of Object.keys(keys)) {
+					if (clearKeys[id] && clearKeys[id].checked) conf.cover_keys['clear_'+id] = true;
+					else if (keys[id].value.trim()) conf.cover_keys[id] = keys[id].value.trim();
+				}
+			}
 			state = checked(await saveConfig(JSON.stringify(conf), state.revision));
+			for (const input of Object.values(keys)) input.value = '';
 			token.value = ''; token.placeholder = 'Токен сохранён';
 			if (apply) checked(await control('restart'));
 			notify(apply ? 'Настройки сохранены. Служба запускается.' : 'Сохранено. Для применения перезапустите службу.', 'info');
 			window.setTimeout(function() { window.location.reload(); }, 1200);
 		}
-		configPage.append(telegram, amazon, storage, family, extra, bar(button('Сохранить и запустить', function() { return save(true); }, 'cbi-button-apply'),
+		configPage.append(telegram, amazon, storage, family, coverSettings, extra, bar(button('Сохранить и запустить', function() { return save(true); }, 'cbi-button-apply'),
 			button('Сохранить', function() { return save(false); })));
 		const service = E('details', { 'class':'cbi-section' }, [E('summary', {}, 'Управление службой'), commands]);
 		const system = note();
